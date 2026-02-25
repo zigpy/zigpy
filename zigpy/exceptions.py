@@ -4,6 +4,7 @@ import typing
 
 if typing.TYPE_CHECKING:
     import zigpy.backups
+    from zigpy.zcl import foundation
 
 
 class ZigbeeException(Exception):
@@ -48,6 +49,15 @@ class InvalidResponse(ZigbeeException):
 
 class OtaImageDownloadError(ZigbeeException):
     """An OTA image could not be downloaded"""
+class InvalidDefaultResponse(InvalidResponse):
+    """A ZCL default response has an unsuccessful status code"""
+
+    def __init__(
+        self, message: str, command_id: int, status: foundation.Status
+    ) -> None:
+        super().__init__(message)
+        self.command_id = command_id
+        self.status = status
 
 
 class RadioException(Exception):
