@@ -13,7 +13,7 @@ import logging
 import math
 import time
 import typing
-from typing import Any, Final, Self
+from typing import Any, Final, Self, TypeVar, overload
 import warnings
 
 from cryptography.exceptions import InvalidTag
@@ -1606,6 +1606,16 @@ class ZigbeeDevice(BaseDevice):
             _, cmd = zcl_cluster.deserialize(data)
 
         return cmd
+
+    @overload
+    def _maybe_match_response(
+        self, rsp_key: ResponseKey, cmd: typing.Any, error: None
+    ) -> bool: ...
+
+    @overload
+    def _maybe_match_response(
+        self, rsp_key: ResponseKey, cmd: None, error: Exception
+    ) -> bool: ...
 
     def _maybe_match_response(
         self, rsp_key: ResponseKey, cmd: typing.Any | None, error: Exception | None
