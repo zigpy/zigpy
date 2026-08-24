@@ -2848,30 +2848,56 @@ async def test_request_cancelled_while_waiting_is_not_retried(app) -> None:
     assert app.send_packet.mock_calls == []
 
 
-async def test_radio_details_deprecated(dev) -> None:
-    with pytest.deprecated_call():
-        dev.radio_details(lqi=120, rssi=-45)
+async def test_request_error_default_response(app) -> None:
+    """An unsuccessful default response is raised to the caller."""
+    tsn = 0x12
 
-    assert dev.lqi == 120
-    assert dev.rssi == -45
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
 
-    with pytest.deprecated_call():
-        dev.radio_details(lqi=99)
+    ep = dev.add_endpoint(1)
+    ep.status = endpoint.Status.ZDO_INIT
+    ep.add_input_cluster(Basic.cluster_id)
 
-    assert dev.lqi == 99
-    assert dev.rssi == -45
+    def send_packet(*args, **kwargs) -> None:
+        asyncio.get_running_loop().call_soon(
+            dev.packet_received,
+            t.ZigbeePacket(
+                profile_id=260,
+                cluster_id=Basic.cluster_id,
+                src_ep=1,
+                dst_ep=1,
+                data=t.SerializableBytes(
+                    foundation.ZCLHeader(
+                        frame_control=foundation.FrameControl(
+                            frame_type=foundation.FrameType.GLOBAL_COMMAND,
+                            is_manufacturer_specific=False,
+                            direction=foundation.Direction.Server_to_Client,
+                            disable_default_response=True,
+                            reserved=0,
+                        ),
+                        tsn=tsn,
+                        command_id=foundation.GeneralCommand.Default_Response,
+                        manufacturer=None,
+                    ).serialize()
+                    + foundation.DefaultResponse(
+                        command_id=Basic.ServerCommandDefs.reset_fact_default.id,
+                        status=foundation.Status.UNSUP_GENERAL_COMMAND,
+                    ).serialize()
+                ),
+                src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+                dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+            ),
+        )
 
-    with pytest.deprecated_call():
-        dev.radio_details(rssi=-80)
+    app.send_packet.side_effect = send_packet
+    dev.get_sequence = MagicMock(return_value=tsn)
 
-    assert dev.lqi == 99
-    assert dev.rssi == -80
+    with pytest.raises(zigpy.exceptions.InvalidDefaultResponse) as exc_info:
+        await dev.endpoints[1].basic.reset_fact_default()
 
+    assert exc_info.value.status == foundation.Status.UNSUP_GENERAL_COMMAND
+    assert exc_info.value.command_id == Basic.ServerCommandDefs.reset_fact_default.id
 
-async def test_update_last_seen_deprecated(dev) -> None:
-    assert dev.last_seen is None
-
-    with pytest.deprecated_call():
-        dev.update_last_seen()
-
-    assert dev.last_seen is not None
+    # A definitive error response from the device must not be retried
+    assert len(app.send_packet.mock_calls) == 1
