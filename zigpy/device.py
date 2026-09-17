@@ -1639,22 +1639,21 @@ class ZigbeeDevice(BaseDevice):
         ):
             return False
 
-        # Default responses with non-success status should be treated as errors
-        if (
-            isinstance(cmd, foundation.DefaultResponse)
-            and cmd.status != foundation.Status.SUCCESS
-        ):
-            # `error` and `cmd` cannot both be provided so this can never shadow `error`
-            assert error is None
-            error = InvalidDefaultResponse(
-                f"Invalid default response {cmd.status} for command {cmd.command_id:#04x}",
-                command_id=cmd.command_id,
-                status=cmd.status,
-            )
-
         try:
             if error is not None:
                 future.set_exception(error)
+            elif (
+                isinstance(cmd, foundation.DefaultResponse)
+                and cmd.status != foundation.Status.SUCCESS
+            ):
+                # Default responses with non-success status are errors
+                future.set_exception(
+                    InvalidDefaultResponse(
+                        f"Invalid default response {cmd.status} for command {cmd.command_id:#04x}",
+                        command_id=cmd.command_id,
+                        status=cmd.status,
+                    )
+                )
             else:
                 future.set_result(cmd)
         except asyncio.InvalidStateError:

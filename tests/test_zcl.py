@@ -1164,7 +1164,7 @@ async def test_configure_reporting_multiple_def_rsp(cluster):
 
 
 async def test_configure_reporting_multiple_success_default_response(cluster):
-    """Some devices confirm reporting with a bare default response. Trust it."""
+    """A successful default response confirms nothing, so every attribute failed."""
     cluster.endpoint.request.return_value = zcl.foundation.DefaultResponse(
         command_id=zcl.foundation.GeneralCommand.Configure_Reporting,
         status=zcl.foundation.Status.SUCCESS,
@@ -1185,13 +1185,10 @@ async def test_configure_reporting_multiple_success_default_response(cluster):
     )
 
     assert results == {
-        Basic.AttributeDefs.hw_version: zcl.foundation.Status.SUCCESS,
-        Basic.AttributeDefs.manufacturer: zcl.foundation.Status.SUCCESS,
+        Basic.AttributeDefs.hw_version: zcl.foundation.Status.FAILURE,
+        Basic.AttributeDefs.manufacturer: zcl.foundation.Status.FAILURE,
     }
-    assert [event.attribute_name for event in events] == [
-        Basic.AttributeDefs.hw_version.name,
-        Basic.AttributeDefs.manufacturer.name,
-    ]
+    assert events == []
 
 
 def _mk_cfg_rsp(responses: dict[int, zcl.foundation.Status]):

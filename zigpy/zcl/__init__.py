@@ -1505,7 +1505,9 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
     ) -> list[foundation.ZCLAttributeDef]:
         """Process a Read Attributes Response, updating `success`/`failure` in place."""
 
-        # A device should never send back a successful default response
+        # A real device never answers a read with a successful default response. A
+        # group request always does (`Group.request` synthesizes one), since nothing
+        # replies to a multicast. Either way, no value was read.
         if isinstance(result, foundation.DefaultResponse):
             for attr_def in chunk:
                 failure[attribute_map[attr_def]] = foundation.Status.FAILURE
@@ -1772,7 +1774,9 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                         for zcl_attr in chunk
                     )
                 else:
-                    # A device should never send back a successful default response
+                    # A real device never answers a write with a successful default
+                    # response but a group request always does. Nothing confirmed
+                    # the write.
                     if isinstance(result, foundation.DefaultResponse):
                         records_group.extend(
                             foundation.WriteAttributesStatusRecord(
@@ -1973,11 +1977,11 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
 
                     continue
 
-                # If a device replies with a successful default response, assume the
-                # whole chunk has been configured correctly.
+                # A real device never answers with a successful default response but
+                # a group request always does. Nothing confirmed the configuration.
                 if isinstance(rsp, foundation.DefaultResponse):
                     for attr_def, _cfg in chunk:
-                        group_results[attr_def] = rsp.status
+                        group_results[attr_def] = foundation.Status.FAILURE
 
                     continue
 
