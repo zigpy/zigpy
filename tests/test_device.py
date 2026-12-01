@@ -1,6 +1,6 @@
 import asyncio
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
 import math
 from unittest.mock import call
@@ -2682,6 +2682,104 @@ async def test_request_retry_failure(app) -> None:
             )
         ),
     ]
+
+
+NONE = t.TransmitOptions.NONE
+FORCE = t.TransmitOptions.FORCE_ROUTE_DISCOVERY
+
+
+@pytest.mark.parametrize(
+    ("error", "tx_options"),
+    [
+        # Legacy and untyped errors keep forcing route discovery on every retry
+        (zigpy.exceptions.DeliveryError("Failure"), [NONE, FORCE]),
+        (zigpy.exceptions.ConfirmTimeoutError("Failure"), [NONE, FORCE]),
+        (zigpy.exceptions.EnqueueError("Failure"), [NONE, FORCE]),
+        (zigpy.exceptions.DeliveryFailedError("Failure"), [NONE, FORCE]),
+        # Retrying cannot succeed
+        (zigpy.exceptions.PayloadTooLongError("Failure"), [NONE]),
+        (zigpy.exceptions.NetworkDownError("Failure"), [NONE]),
+        (zigpy.exceptions.RadioNotConnectedError("Failure"), [NONE]),
+        # Routing is not at fault
+        (zigpy.exceptions.RadioBusyError("Failure"), [NONE, NONE]),
+        (zigpy.exceptions.ChannelAccessFailureError("Failure"), [NONE, NONE]),
+        (zigpy.exceptions.TransactionExpiredError("Failure"), [NONE, NONE]),
+        # Routing may be at fault
+        (zigpy.exceptions.NoRouteError("Failure"), [NONE, FORCE]),
+        (zigpy.exceptions.RouteDiscoveryFailedError("Failure"), [NONE, FORCE]),
+        (zigpy.exceptions.MacNoAckError("Failure"), [NONE, FORCE]),
+        (zigpy.exceptions.ApsNoAckError("Failure"), [NONE, FORCE]),
+    ],
+)
+async def test_request_retry_typed_errors(
+    app, error: Exception, tx_options: list[t.TransmitOptions]
+) -> None:
+    """Typed delivery errors decide whether and how a request is retried."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    app.send_packet.side_effect = error
+
+    with pytest.raises(type(error)):
+        await dev.request(
+            profile=0x1234,
+            cluster=0x0006,
+            src_ep=1,
+            dst_ep=1,
+            sequence=0xDE,
+            data=b"test data",
+            expect_reply=False,
+            retries=1,
+            retry_delay=0,
+        )
+
+    packet = t.ZigbeePacket(
+        priority=None,
+        src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+        src_ep=1,
+        dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+        dst_ep=1,
+        source_route=None,
+        extended_timeout=False,
+        tsn=0xDE,
+        profile_id=0x1234,
+        cluster_id=0x0006,
+        data=t.SerializableBytes(b"test data"),
+        tx_options=t.TransmitOptions.ACK,
+        radius=0,
+        non_member_radius=0,
+    )
+
+    assert app.send_packet.mock_calls == [
+        call(packet.replace(tx_options=packet.tx_options | options))
+        for options in tx_options
+    ]
+
+
+async def test_request_retry_radio_busy_retry_in(app) -> None:
+    """A busy radio's `retry_in` replaces the request's retry delay."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    app.send_packet.side_effect = [
+        zigpy.exceptions.RadioBusyError("Busy", retry_in=timedelta(seconds=0)),
+        None,
+    ]
+
+    async with asyncio.timeout(1):
+        await dev.request(
+            profile=0x1234,
+            cluster=0x0006,
+            src_ep=1,
+            dst_ep=1,
+            sequence=0xDE,
+            data=b"test data",
+            expect_reply=False,
+            retries=1,
+            retry_delay=10,
+        )
+
+    assert len(app.send_packet.mock_calls) == 2
 
 
 async def test_request_retry_reply_timeout(app) -> None:
