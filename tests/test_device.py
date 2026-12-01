@@ -2696,12 +2696,15 @@ FORCE = t.TransmitOptions.FORCE_ROUTE_DISCOVERY
         (zigpy.exceptions.ConfirmTimeoutError("Failure"), [NONE, FORCE]),
         (zigpy.exceptions.EnqueueError("Failure"), [NONE, FORCE]),
         (zigpy.exceptions.DeliveryFailedError("Failure"), [NONE, FORCE]),
+        (zigpy.exceptions.SendCancelledError("Failure"), [NONE, FORCE]),
         # Retrying cannot succeed
         (zigpy.exceptions.PayloadTooLongError("Failure"), [NONE]),
         (zigpy.exceptions.NetworkDownError("Failure"), [NONE]),
         (zigpy.exceptions.RadioNotConnectedError("Failure"), [NONE]),
         # Routing is not at fault
         (zigpy.exceptions.RadioBusyError("Failure"), [NONE, NONE]),
+        (zigpy.exceptions.BroadcastLimitError("Failure"), [NONE, NONE]),
+        (zigpy.exceptions.UnicastLimitError("Failure"), [NONE, NONE]),
         (zigpy.exceptions.ChannelAccessFailureError("Failure"), [NONE, NONE]),
         (zigpy.exceptions.TransactionExpiredError("Failure"), [NONE, NONE]),
         # Routing may be at fault

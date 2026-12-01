@@ -58,6 +58,14 @@ class RadioBusyError(EnqueueError):
         self.retry_in = retry_in
 
 
+class BroadcastLimitError(RadioBusyError):
+    """The radio cannot send another broadcast yet, unicasts are unaffected"""
+
+
+class UnicastLimitError(RadioBusyError):
+    """The radio has no free unicast slots, broadcasts are unaffected"""
+
+
 class PayloadTooLongError(EnqueueError):
     """The message is too long to be sent"""
 
@@ -96,6 +104,10 @@ class ApsNoAckError(DeliveryFailedError):
 
 class TransactionExpiredError(DeliveryFailedError):
     """The sleepy destination did not poll for the message before it expired"""
+
+
+class SendCancelledError(DeliveryError):
+    """The radio cancelled the message, it may or may not have been sent"""
 
 
 class ConfirmTimeoutError(DeliveryError, TimeoutError):
