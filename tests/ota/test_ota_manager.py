@@ -1400,11 +1400,10 @@ async def test_ota_manager_slow_first_block() -> None:
     """Test that a device can take longer to request the first block than later ones."""
 
     async def image_notify() -> None:
-        pass
+        wake_up()
 
     # The device accepts the image but only starts the transfer after a while
     dev, _ota, log, wake_up = _make_sleepy_device(image_notify, first_block_delay=0.3)
-    asyncio.get_running_loop().call_later(0, wake_up)
 
     dev.ota_in_progress = True
 
@@ -1426,10 +1425,9 @@ async def test_ota_manager_first_block_timeout() -> None:
     """Test that the OTA times out if the device never requests the first block."""
 
     async def image_notify() -> None:
-        pass
+        wake_up()
 
     dev, _ota, log, wake_up = _make_sleepy_device(image_notify, first_block_delay=10)
-    asyncio.get_running_loop().call_later(0, wake_up)
 
     dev.ota_in_progress = True
 
