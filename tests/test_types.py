@@ -235,6 +235,64 @@ def test_single_and_double_with_struct(value, only_double):
     assert r2 == b""
 
 
+@pytest.mark.parametrize(
+    ("data_type", "fmt"), [(t.Half, "<e"), (t.Single, "<f"), (t.Double, "<d")]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        # Not exactly representable: IEEE 754 rounds to the nearest value
+        0.1,
+        -0.1,
+        21.7,
+        1 / 3,
+        # Smallest normal Half, Single and Double
+        2**-14,
+        2**-126,
+        2**-1022,
+        # Subnormal Half and Single
+        3e-5,
+        -3e-5,
+        6e-8,
+        1e-40,
+        # Below every Half and Single subnormal, rounds to zero there
+        1e-50,
+    ],
+)
+def test_floats_round_like_struct(data_type, fmt, value):
+    expected = struct.pack(fmt, value)
+
+    assert data_type(value).serialize() == expected
+
+    parsed, rest = data_type.deserialize(expected)
+    assert parsed == struct.unpack(fmt, expected)[0]
+    assert rest == b""
+
+
+@pytest.mark.parametrize(
+    ("data_type", "fmt", "value"),
+    [
+        (t.Half, "<e", 70000.0),
+        (t.Half, "<e", -65520.0),
+        (t.Single, "<f", 1e39),
+        (t.Single, "<f", -1e39),
+    ],
+)
+def test_float_overflow_is_infinity(data_type, fmt, value):
+    # IEEE 754 rounds a value beyond the format's range to infinity
+    assert data_type(value).serialize() == struct.pack(
+        fmt, math.copysign(math.inf, value)
+    )
+
+
+def test_float_unsupported_layout():
+    # Only the IEEE 754 formats `struct` implements can be packed
+    with pytest.raises(TypeError, match="Unsupported float layout"):
+
+        class Minifloat(t.BaseFloat, exponent_bits=3, fraction_bits=4):
+            pass
+
+
 def test_float_parsing_errors():
     with pytest.raises(ValueError):
         t.Double.deserialize(b"\x00\x00\x00\x00\x00\x00\x00")
