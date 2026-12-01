@@ -4,6 +4,7 @@ from collections.abc import Iterator
 import enum
 import inspect
 import logging
+import math
 import struct
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, Self, TypeVar
 
@@ -836,6 +837,7 @@ class BaseFloat(float):
     _exponent_bits: int = None
     _fraction_bits: int = None
     _size: int = None
+    _struct_format: str = None
 
     def __init_subclass__(cls, exponent_bits, fraction_bits):
         size_bits = 1 + exponent_bits + fraction_bits
@@ -845,59 +847,32 @@ class BaseFloat(float):
         cls._fraction_bits = fraction_bits
         cls._size = size_bits // 8
 
-    @staticmethod
-    def _convert_format(*, src: BaseFloat, dst: BaseFloat, n: int) -> int:
-        """Converts an integer representing a float from one format into another. Note:
-
-        1. Format is assumed to be little endian: 0b[sign bit] [exponent] [fraction]
-        2. Truncates/extends the exponent, preserving the special cases of all 1's
-        and all 0's.
-        3. Truncates/extends the fractional bits from the right, allowing lossless
-        conversion to a "bigger" representation.
-        """
-
-        src_sign = n >> (src._exponent_bits + src._fraction_bits)
-        src_frac = n & ((1 << src._fraction_bits) - 1)
-        src_biased_exp = (n >> src._fraction_bits) & ((1 << src._exponent_bits) - 1)
-        src_exp = src_biased_exp - 2 ** (src._exponent_bits - 1)
-
-        if src_biased_exp == (1 << src._exponent_bits) - 1:
-            dst_biased_exp = 2**dst._exponent_bits - 1
-        elif src_biased_exp == 0:
-            dst_biased_exp = 0
-        else:
-            dst_min_exp = 2 - 2 ** (dst._exponent_bits - 1)  # Can't be all zeroes
-            dst_max_exp = 2 ** (dst._exponent_bits - 1) - 2  # Can't be all ones
-            dst_exp = min(max(dst_min_exp, src_exp), dst_max_exp)
-            dst_biased_exp = dst_exp + 2 ** (dst._exponent_bits - 1)
-
-        # We add/remove LSBs
-        if src._fraction_bits > dst._fraction_bits:
-            dst_frac = src_frac >> (src._fraction_bits - dst._fraction_bits)
-        else:
-            dst_frac = src_frac << (dst._fraction_bits - src._fraction_bits)
-
-        return (
-            src_sign << (dst._exponent_bits + dst._fraction_bits)
-            | dst_biased_exp << (dst._fraction_bits)
-            | dst_frac
-        )
+        # IEEE 754 binary16, binary32 and binary64, little endian
+        try:
+            cls._struct_format = {(5, 10): "<e", (8, 23): "<f", (11, 52): "<d"}[
+                exponent_bits, fraction_bits
+            ]
+        except KeyError:
+            raise TypeError(
+                f"Unsupported float layout: {exponent_bits} exponent bits,"
+                f" {fraction_bits} fraction bits"
+            ) from None
 
     def serialize(self) -> bytes:
-        return self._convert_format(
-            src=Double, dst=self, n=int.from_bytes(struct.pack("<d", self), "little")
-        ).to_bytes(self._size, "little")
+        try:
+            return struct.pack(self._struct_format, self)
+        except OverflowError:
+            # Too large for the format: IEEE 754 rounds it to infinity
+            return struct.pack(self._struct_format, math.copysign(math.inf, self))
 
     @classmethod
     def deserialize(cls, data: bytes) -> tuple[BaseFloat, bytes]:
         if len(data) < cls._size:
             raise ValueError(f"Data is too short to contain {cls._size} bytes")
 
-        double_bytes = cls._convert_format(
-            src=cls, dst=Double, n=int.from_bytes(data[: cls._size], "little")
-        ).to_bytes(Double._size, "little")
+        (value,) = struct.unpack(cls._struct_format, data[: cls._size])
 
-        return cls(struct.unpack("<d", double_bytes)[0]), data[cls._size :]
+        return cls(value), data[cls._size :]
 
 
 class Half(BaseFloat, exponent_bits=5, fraction_bits=10):
