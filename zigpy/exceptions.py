@@ -53,6 +53,8 @@ class InvalidResponse(ResponseError):
 
 class OtaImageDownloadError(ZigbeeException):
     """An OTA image could not be downloaded"""
+
+
 class InvalidDefaultResponse(InvalidResponse):
     """A ZCL default response has an unsuccessful status code"""
 

@@ -13,7 +13,7 @@ import logging
 import math
 import time
 import typing
-from typing import Any, Final, Self, TypeVar, overload
+from typing import Any, Final, Self, overload
 import warnings
 
 from cryptography.exceptions import InvalidTag
