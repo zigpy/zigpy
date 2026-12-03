@@ -175,8 +175,9 @@ class OTAManager:
 
         self._block_requested = True
 
-        # The transfer has started, so we no longer need to wait for the first block
-        if not self._upgrade_end_future.done():
+        # The transfer has started, so we no longer need to wait for the first block.
+        # A block request after an Upgrade End Request must not shorten its timeout.
+        if not self._upgrade_end_future.done() and not self._upgrade_end_received:
             self._stall_timer.reschedule(MAX_TIME_WITHOUT_PROGRESS)
 
     def _on_block_sent(self, end_offset: int) -> None:
@@ -366,8 +367,9 @@ class OTAManager:
         # The device has ended the transfer and this handler finishes the OTA once its
         # answer is sent. Don't let the stall timer end it first with `TIMEOUT` when the
         # request arrived just before the timer would have expired. This is only done
-        # once, so repeated requests cannot extend the wait forever, and blocks sent
-        # afterwards no longer move the timer (`_on_block_sent`).
+        # once, so repeated requests cannot extend the wait forever, and block requests
+        # and sends afterwards no longer move the timer (`_on_block_request`,
+        # `_on_block_sent`).
         if not self._upgrade_end_received and not self._upgrade_end_future.done():
             self._upgrade_end_received = True
             self._stall_timer.reschedule(FINAL_BLOCK_TIMEOUT)
