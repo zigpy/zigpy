@@ -85,6 +85,7 @@ class OTAManager:
         self._device_responded = False
         self._block_requested = False
         self._first_block_timeout_armed = False
+        self._upgrade_end_received = False
 
         self.stack = contextlib.ExitStack()
 
@@ -354,6 +355,14 @@ class OTAManager:
     ) -> None:
         """Handle upgrade end request."""
         self._on_device_request()
+
+        # The device has ended the transfer and this handler finishes the OTA once its
+        # answer is sent. Don't let the stall timer end it first with `TIMEOUT` when the
+        # request arrived just before the timer would have expired. This is only done
+        # once, so repeated requests cannot extend the wait forever.
+        if not self._upgrade_end_received and not self._upgrade_end_future.done():
+            self._upgrade_end_received = True
+            self._stall_timer.reschedule(FINAL_BLOCK_TIMEOUT)
 
         if command.status != foundation.Status.SUCCESS:
             # A failed upgrade gets a successful Default Response, never an Upgrade End

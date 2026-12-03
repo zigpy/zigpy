@@ -1005,6 +1005,7 @@ def _make_sleepy_device(
     first_block_delay: float = 0,
     block_response_error: Exception | None = None,
     upgrade_end_response_delay: float = 0,
+    upgrade_end_delay: float = 0,
     logical_type: zdo_t.LogicalType = zdo_t.LogicalType.EndDevice,
     wake_up_with_block: bool = False,
 ) -> tuple[zigpy.device.Device, Cluster, list[str], Callable[[], None]]:
@@ -1104,7 +1105,8 @@ def _make_sleepy_device(
                 loop.call_soon(image_block, next_offset)
             else:
                 log.append("image_block_response:last")
-                loop.call_soon(upgrade_end)
+                # The device verifies the image before it sends the Upgrade End Request
+                loop.call_later(upgrade_end_delay, upgrade_end)
         elif isinstance(cmd, Ota.ClientCommandDefs.upgrade_end_response.schema):
             # Delivering the response can take a while, e.g. if it needs to be retried
             await asyncio.sleep(upgrade_end_response_delay)
@@ -1360,6 +1362,80 @@ async def test_ota_manager_final_block_timeout_not_shortened() -> None:
         "upgrade_end",
         "upgrade_end_response",
     ]
+
+
+@patch("zigpy.ota.manager.MAX_TIME_WITHOUT_PROGRESS", 0.3)
+@patch("zigpy.ota.manager.FINAL_BLOCK_TIMEOUT", 1.0)
+async def test_ota_manager_upgrade_end_near_final_block_timeout() -> None:
+    """Test that the final block timeout cannot expire while the device's Upgrade End
+    Request is being answered.
+    """
+
+    async def image_notify() -> None:
+        pass
+
+    # The Upgrade End Request arrives shortly before the final block timeout and
+    # sending the response takes longer than what is left of it
+    dev, _ota, log, wake_up = _make_sleepy_device(
+        image_notify, upgrade_end_delay=0.7, upgrade_end_response_delay=0.6
+    )
+    asyncio.get_running_loop().call_later(0, wake_up)
+
+    dev.ota_in_progress = True
+
+    async with asyncio.timeout(5):
+        status = await update_firmware(dev, FW_IMAGE)
+
+    # The device was told to upgrade, so the update did not time out
+    assert status == foundation.Status.SUCCESS
+    assert log[-2:] == ["upgrade_end", "upgrade_end_response"]
+
+
+@patch("zigpy.ota.manager.MAX_TIME_WITHOUT_PROGRESS", 0.3)
+@patch("zigpy.ota.manager.FINAL_BLOCK_TIMEOUT", 0.5)
+async def test_ota_manager_upgrade_end_repeated_does_not_extend() -> None:
+    """Test that repeated Upgrade End Requests do not extend the wait forever."""
+    assert FW_IMAGE.firmware is not None
+    header = FW_IMAGE.firmware.header
+
+    async def image_notify() -> None:
+        pass
+
+    # The response never makes it out while the device keeps resending its request
+    dev, ota, log, wake_up = _make_sleepy_device(
+        image_notify, upgrade_end_response_delay=10
+    )
+    loop = asyncio.get_running_loop()
+    loop.call_later(0, wake_up)
+
+    def resend_upgrade_end() -> None:
+        if "upgrade_end" not in log:
+            return
+
+        dev.application.packet_received(
+            make_packet(
+                dev,
+                ota,
+                "upgrade_end",
+                status=foundation.Status.SUCCESS,
+                manufacturer_code=header.manufacturer_id,
+                image_type=header.image_type,
+                file_version=header.file_version,
+            )
+        )
+
+    for i in range(1, 15):
+        loop.call_later(i * 0.2, resend_upgrade_end)
+
+    dev.ota_in_progress = True
+
+    start = time.monotonic()
+
+    async with asyncio.timeout(5):
+        status = await update_firmware(dev, FW_IMAGE)
+
+    assert status == foundation.Status.TIMEOUT
+    assert time.monotonic() - start < 1.5
 
 
 async def test_ota_manager_cancelled_during_notify() -> None:
