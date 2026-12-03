@@ -66,6 +66,14 @@ class InvalidDefaultResponse(InvalidResponse):
         self.status = status
 
 
+class UnexpectedDefaultResponse(ResponseError):
+    """A successful ZCL default response was received instead of a specific response"""
+
+    def __init__(self, message: str, command_id: int) -> None:
+        super().__init__(message)
+        self.command_id = command_id
+
+
 class RadioException(Exception):
     """Base exception class for radio exceptions"""
 

@@ -42,6 +42,7 @@ from zigpy.exceptions import (
     InvalidResponse,
     ParsingError,
     ResponseError,
+    UnexpectedDefaultResponse,
     ZigbeeException,
 )
 import zigpy.listeners
@@ -1339,6 +1340,7 @@ class ZigbeeDevice(BaseDevice):
         priority: int | None = None,
         retries: int | None = None,
         retry_delay: float | None = None,
+        accept_default_response: bool = True,
         **kwargs,
     ):
         if retries is None:
@@ -1423,7 +1425,7 @@ class ZigbeeDevice(BaseDevice):
                     try:
                         await send_request(attempt=attempt)
                         async with asyncio_timeout(timeout):
-                            return await future
+                            result = await future
                     finally:
                         if not future.done():
                             future.cancel()
@@ -1450,6 +1452,18 @@ class ZigbeeDevice(BaseDevice):
 
                 await asyncio.sleep(retry_delay)
                 continue
+            else:
+                break
+
+        if not accept_default_response and isinstance(
+            result, foundation.DefaultResponse
+        ):
+            raise UnexpectedDefaultResponse(
+                f"Unexpected default response for command {result.command_id:#04x}",
+                command_id=result.command_id,
+            )
+
+        return result
 
     def handle_message(
         self,

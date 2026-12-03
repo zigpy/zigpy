@@ -17,7 +17,7 @@ import warnings
 from zigpy import util
 from zigpy.const import APS_REPLY_TIMEOUT
 from zigpy.event import EventBase
-from zigpy.exceptions import InvalidDefaultResponse
+from zigpy.exceptions import InvalidDefaultResponse, UnexpectedDefaultResponse
 import zigpy.types as t
 from zigpy.typing import UNDEFINED, UndefinedType
 from zigpy.zcl import foundation
@@ -823,6 +823,7 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         timeout=APS_REPLY_TIMEOUT,
         retries: int | None = None,
         retry_delay: float | None = None,
+        accept_default_response: bool = True,
         **kwargs,
     ):
         if disable_default_response is None:
@@ -861,6 +862,7 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
             retries=retries,
             retry_delay=retry_delay,
             aps_encryption=self.aps_encryption,
+            accept_default_response=accept_default_response,
         )
 
     async def reply(
@@ -1099,14 +1101,15 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
 
     async def read_attributes_raw(
         self, attributes: list[int], manufacturer: int | None = None, **kwargs
-    ) -> foundation.ReadAttributesResponse | foundation.DefaultResponse:
+    ) -> foundation.ReadAttributesResponse:
         result = await self._read_attributes(
-            [t.uint16_t(a) for a in attributes], manufacturer=manufacturer, **kwargs
+            [t.uint16_t(a) for a in attributes],
+            manufacturer=manufacturer,
+            accept_default_response=False,
+            **kwargs,
         )
 
-        return cast(
-            foundation.ReadAttributesResponse | foundation.DefaultResponse, result
-        )
+        return cast(foundation.ReadAttributesResponse, result)
 
     def _get_effective_manufacturer_code(
         self,
@@ -1448,6 +1451,12 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                         failure[attribute_map[attr_def]] = exc.status
 
                     continue
+                except UnexpectedDefaultResponse:
+                    # No value was read
+                    for attr_def in chunk:
+                        failure[attribute_map[attr_def]] = foundation.Status.FAILURE
+
+                    continue
 
                 retry_attrs.extend(
                     self._process_read_attributes_response(
@@ -1477,6 +1486,9 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                 except InvalidDefaultResponse as exc:
                     failure[attribute_map[attr_def]] = exc.status
                     continue
+                except UnexpectedDefaultResponse:
+                    failure[attribute_map[attr_def]] = foundation.Status.FAILURE
+                    continue
 
                 self._process_read_attributes_response(
                     result,
@@ -1492,7 +1504,7 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
 
     def _process_read_attributes_response(
         self,
-        result: foundation.ReadAttributesResponse | foundation.DefaultResponse,
+        result: foundation.ReadAttributesResponse,
         chunk: list[foundation.ZCLAttributeDef],
         attribute_map: dict[
             foundation.ZCLAttributeDef, int | str | foundation.ZCLAttributeDef
@@ -1504,15 +1516,6 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         allow_retry: bool,
     ) -> list[foundation.ZCLAttributeDef]:
         """Process a Read Attributes Response, updating `success`/`failure` in place."""
-
-        # A real device never answers a read with a successful default response. A
-        # group request always does (`Group.request` synthesizes one), since nothing
-        # replies to a multicast. Either way, no value was read.
-        if isinstance(result, foundation.DefaultResponse):
-            for attr_def in chunk:
-                failure[attribute_map[attr_def]] = foundation.Status.FAILURE
-
-            return []
 
         # All reads in this chunk used the same manufacturer code
         seen_attr_ids: set[int] = set()
@@ -1706,16 +1709,16 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         attributes: list[foundation.Attribute],
         manufacturer_code: int | None = None,
         **kwargs,
-    ) -> foundation.WriteAttributesResponseSchema | foundation.DefaultResponse:
+    ) -> foundation.WriteAttributesResponseSchema:
         """Write attributes to the device without any validation or caching."""
         result = await self._write_attributes(
-            attributes, manufacturer=manufacturer_code, **kwargs
+            attributes,
+            manufacturer=manufacturer_code,
+            accept_default_response=False,
+            **kwargs,
         )
 
-        return cast(
-            foundation.WriteAttributesResponseSchema | foundation.DefaultResponse,
-            result,
-        )
+        return cast(foundation.WriteAttributesResponseSchema, result)
 
     async def write_attributes(
         self,
@@ -1773,19 +1776,17 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                         )
                         for zcl_attr in chunk
                     )
-                else:
-                    # A real device never answers a write with a successful default
-                    # response but a group request always does. Nothing confirmed
-                    # the write.
-                    if isinstance(result, foundation.DefaultResponse):
-                        records_group.extend(
-                            foundation.WriteAttributesStatusRecord(
-                                status=foundation.Status.FAILURE, attrid=zcl_attr.attrid
-                            )
-                            for zcl_attr in chunk
+                except UnexpectedDefaultResponse:
+                    # Nothing confirmed the write
+                    records_group.extend(
+                        foundation.WriteAttributesStatusRecord(
+                            status=foundation.Status.FAILURE, attrid=zcl_attr.attrid
                         )
+                        for zcl_attr in chunk
+                    )
+                else:
                     # Check for global success (status=SUCCESS, attrid=None)
-                    elif (
+                    if (
                         len(result.status_records) == 1
                         and result.status_records[0].status == foundation.Status.SUCCESS
                         and result.status_records[0].attrid is None
@@ -1871,10 +1872,13 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         attributes: list[foundation.ReadAttributeStructured],
         manufacturer_code: int | None = None,
         **kwargs,
-    ) -> foundation.ReadAttributesResponse | foundation.DefaultResponse:
+    ) -> foundation.ReadAttributesResponse:
         """Read attributes (structured) from the device."""
         return await self._read_attributes_structured(
-            attributes, manufacturer=manufacturer_code, **kwargs
+            attributes,
+            manufacturer=manufacturer_code,
+            accept_default_response=False,
+            **kwargs,
         )
 
     async def write_attributes_structured_raw(
@@ -1882,12 +1886,13 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         attributes: list[foundation.WriteAttributeStructured],
         manufacturer_code: int | None = None,
         **kwargs,
-    ) -> (
-        foundation.WriteAttributesStructuredResponseSchema | foundation.DefaultResponse
-    ):
+    ) -> foundation.WriteAttributesStructuredResponseSchema:
         """Write attributes (structured) to the device."""
         return await self._write_attributes_structured(
-            attributes, manufacturer=manufacturer_code, **kwargs
+            attributes,
+            manufacturer=manufacturer_code,
+            accept_default_response=False,
+            **kwargs,
         )
 
     async def bind(self, **kwargs):
@@ -1920,17 +1925,15 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         config_records: list[foundation.AttributeReportingConfig],
         manufacturer_code: int | None = None,
         **kwargs,
-    ) -> foundation.ConfigureReportingResponseSchema | foundation.DefaultResponse:
+    ) -> foundation.ConfigureReportingResponseSchema:
         result = await self._configure_reporting(
             config_records,
             manufacturer=manufacturer_code,
+            accept_default_response=False,
             **kwargs,
         )
 
-        return cast(
-            foundation.ConfigureReportingResponseSchema | foundation.DefaultResponse,
-            result,
-        )
+        return cast(foundation.ConfigureReportingResponseSchema, result)
 
     async def configure_reporting_multiple(
         self, config: dict[foundation.ZCLAttributeDef, ReportingConfig]
@@ -1976,10 +1979,8 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                         group_results[attr_def] = exc.status
 
                     continue
-
-                # A real device never answers with a successful default response but
-                # a group request always does. Nothing confirmed the configuration.
-                if isinstance(rsp, foundation.DefaultResponse):
+                except UnexpectedDefaultResponse:
+                    # Nothing confirmed the configuration
                     for attr_def, _cfg in chunk:
                         group_results[attr_def] = foundation.Status.FAILURE
 

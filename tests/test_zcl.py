@@ -20,14 +20,13 @@ from tests.conftest import (
 from zigpy import zcl
 import zigpy.device
 import zigpy.endpoint
-from zigpy.exceptions import InvalidDefaultResponse
+from zigpy.exceptions import InvalidDefaultResponse, UnexpectedDefaultResponse
 import zigpy.profiles.zha
 import zigpy.types as t
 from zigpy.zcl import (
     MAX_ATTRIBUTE_RECORDS_BYTES,
     AttributeReadEvent,
     AttributeReportedEvent,
-    AttributeReportingConfiguredEvent,
     AttributeUpdatedEvent,
     AttributeWrittenEvent,
     _chunk_records_by_size,
@@ -500,7 +499,13 @@ async def test_read_attributes_listener_error(cluster):
     async def mockrequest(
         is_general_req, command, schema, args, manufacturer=None, **kwargs
     ):
-        return [[_mk_rar(0, 99), _mk_rar(4, "Manufacturer"), _mk_rar(5, "Model")]]
+        return foundation.ReadAttributesResponse(
+            status_records=[
+                _mk_rar(0, 99),
+                _mk_rar(4, "Manufacturer"),
+                _mk_rar(5, "Model"),
+            ]
+        )
 
     cluster.request = mockrequest
 
@@ -581,27 +586,6 @@ async def test_read_attributes_default_response(cluster):
         "zcl_version": zcl.foundation.Status.SOFTWARE_FAILURE,
         "model": zcl.foundation.Status.SOFTWARE_FAILURE,
         "hw_version": zcl.foundation.Status.SOFTWARE_FAILURE,
-    }
-
-
-async def test_read_attributes_success_default_response(cluster):
-    """A successful default response carries no attribute values, so nothing was read."""
-    with mock_attribute_reads(
-        cluster,
-        {},
-        rsp=zcl.foundation.DefaultResponse(
-            command_id=zcl.foundation.GeneralCommand.Read_Attributes,
-            status=zcl.foundation.Status.SUCCESS,
-        ),
-    ):
-        success, failure = await cluster.read_attributes(
-            ["zcl_version", "model"], allow_cache=False
-        )
-
-    assert success == {}
-    assert failure == {
-        "zcl_version": zcl.foundation.Status.FAILURE,
-        "model": zcl.foundation.Status.FAILURE,
     }
 
 
@@ -700,40 +684,22 @@ async def test_write_attribute_types(
         assert cluster.endpoint.request.mock_calls[0].kwargs["data"][3:] == serialized
 
 
-@pytest.mark.parametrize(
-    ("status", "expected_status"),
-    [
-        (foundation.Status.SUCCESS, foundation.Status.FAILURE),
-        (
-            foundation.Status.UNSUPPORTED_ATTRIBUTE,
-            foundation.Status.UNSUPPORTED_ATTRIBUTE,
-        ),
-    ],
-)
-async def test_write_attributes_cache_default_response(
-    cluster, status, expected_status
-):
-    if status == foundation.Status.SUCCESS:
-        write_mock = AsyncMock(
-            return_value=foundation.DefaultResponse(
-                command_id=foundation.GeneralCommand.Write_Attributes,
-                status=status,
-            )
+async def test_write_attributes_cache_default_response(cluster):
+    write_mock = AsyncMock(
+        side_effect=InvalidDefaultResponse(
+            "invalid default response",
+            command_id=foundation.GeneralCommand.Write_Attributes,
+            status=foundation.Status.UNSUPPORTED_ATTRIBUTE,
         )
-    else:
-        write_mock = AsyncMock(
-            side_effect=InvalidDefaultResponse(
-                "invalid default response",
-                command_id=foundation.GeneralCommand.Write_Attributes,
-                status=status,
-            )
-        )
+    )
 
     with patch.object(cluster, "_write_attributes", write_mock):
         attributes = {4: "manufacturer", 5: "model", 12: 12}
         records = (await cluster.write_attributes(attributes))[0]
         assert cluster._write_attributes.call_count == 1
-        assert {record.status for record in records} == {expected_status}
+        assert {record.status for record in records} == {
+            foundation.Status.UNSUPPORTED_ATTRIBUTE
+        }
         for attr_id in attributes:
             assert attr_id not in cluster._attr_cache
 
@@ -876,6 +842,7 @@ async def test_configure_reporting_manuf():
             expect_reply=True,
             manufacturer=None,
             tsn=None,
+            accept_default_response=False,
         )
     ]
 
@@ -1161,34 +1128,6 @@ async def test_configure_reporting_multiple_def_rsp(cluster):
     assert all(
         s == zcl.foundation.Status.UNSUP_GENERAL_COMMAND for s in results.values()
     )
-
-
-async def test_configure_reporting_multiple_success_default_response(cluster):
-    """A successful default response confirms nothing, so every attribute failed."""
-    cluster.endpoint.request.return_value = zcl.foundation.DefaultResponse(
-        command_id=zcl.foundation.GeneralCommand.Configure_Reporting,
-        status=zcl.foundation.Status.SUCCESS,
-    )
-
-    events = []
-    cluster.on_event(AttributeReportingConfiguredEvent.event_type, events.append)
-
-    results = await cluster.configure_reporting_multiple(
-        {
-            Basic.AttributeDefs.hw_version: ReportingConfig(
-                min_interval=5, max_interval=15, reportable_change=20
-            ),
-            Basic.AttributeDefs.manufacturer: ReportingConfig(
-                min_interval=6, max_interval=16, reportable_change=26
-            ),
-        }
-    )
-
-    assert results == {
-        Basic.AttributeDefs.hw_version: zcl.foundation.Status.FAILURE,
-        Basic.AttributeDefs.manufacturer: zcl.foundation.Status.FAILURE,
-    }
-    assert events == []
 
 
 def _mk_cfg_rsp(responses: dict[int, zcl.foundation.Status]):
@@ -2339,18 +2278,26 @@ async def test_read_attributes_complex(split_requests: bool) -> None:
     if split_requests:
         # The six attributes without a manufacturer code need two requests
         assert mock_raw.mock_calls == [
-            call([0x0001, 0x0002, 0x0003, 0x0004, 0x0005], manufacturer=None),
-            call([0x0006], manufacturer=None),
-            call([0x0003, 0x0004], manufacturer=0x5678),
-            call([0x0001, 0x0002], manufacturer=0x1234),
+            call(
+                [0x0001, 0x0002, 0x0003, 0x0004, 0x0005],
+                manufacturer=None,
+                accept_default_response=False,
+            ),
+            call([0x0006], manufacturer=None, accept_default_response=False),
+            call([0x0003, 0x0004], manufacturer=0x5678, accept_default_response=False),
+            call([0x0001, 0x0002], manufacturer=0x1234, accept_default_response=False),
         ]
     else:
         # They all fit into a single request, but the manufacturer code grouping
         # still applies
         assert mock_raw.mock_calls == [
-            call([0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006], manufacturer=None),
-            call([0x0003, 0x0004], manufacturer=0x5678),
-            call([0x0001, 0x0002], manufacturer=0x1234),
+            call(
+                [0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006],
+                manufacturer=None,
+                accept_default_response=False,
+            ),
+            call([0x0003, 0x0004], manufacturer=0x5678, accept_default_response=False),
+            call([0x0001, 0x0002], manufacturer=0x1234, accept_default_response=False),
         ]
 
 
@@ -2853,6 +2800,7 @@ async def test_write_attributes_multiple_manufacturer_groups(app_mock) -> None:
                 )
             ],
             manufacturer=None,
+            accept_default_response=False,
         ),
         call(
             [
@@ -2865,6 +2813,7 @@ async def test_write_attributes_multiple_manufacturer_groups(app_mock) -> None:
                 )
             ],
             manufacturer=0x5678,
+            accept_default_response=False,
         ),
     ]
 
@@ -3200,21 +3149,36 @@ async def test_read_attributes_insufficient_space_retry_success(app_mock) -> Non
     ]
 
 
-async def test_read_attributes_insufficient_space_retry_default_response(cluster):
+@pytest.mark.parametrize(
+    ("exc", "expected_status"),
+    [
+        (
+            InvalidDefaultResponse(
+                "invalid default response",
+                command_id=zcl.foundation.GeneralCommand.Read_Attributes,
+                status=zcl.foundation.Status.SOFTWARE_FAILURE,
+            ),
+            zcl.foundation.Status.SOFTWARE_FAILURE,
+        ),
+        (
+            UnexpectedDefaultResponse(
+                "unexpected default response",
+                command_id=zcl.foundation.GeneralCommand.Read_Attributes,
+            ),
+            zcl.foundation.Status.FAILURE,
+        ),
+    ],
+)
+async def test_read_attributes_insufficient_space_retry_default_response(
+    cluster, exc, expected_status
+):
     """A solo re-read of an attribute that did not fit can itself fail."""
     with mock_attribute_reads(
         cluster,
         {
             "zcl_version": 1,
             "model": mock.Mock(
-                side_effect=[
-                    zcl.foundation.Status.INSUFFICIENT_SPACE,
-                    InvalidDefaultResponse(
-                        "invalid default response",
-                        command_id=zcl.foundation.GeneralCommand.Read_Attributes,
-                        status=zcl.foundation.Status.SOFTWARE_FAILURE,
-                    ),
-                ]
+                side_effect=[zcl.foundation.Status.INSUFFICIENT_SPACE, exc]
             ),
         },
     ) as (mock_read, _):
@@ -3223,7 +3187,7 @@ async def test_read_attributes_insufficient_space_retry_default_response(cluster
         )
 
     assert success == {"zcl_version": 1}
-    assert failure == {"model": zcl.foundation.Status.SOFTWARE_FAILURE}
+    assert failure == {"model": expected_status}
 
     # The batched read, then a solo re-read of the attribute that did not fit
     chunks = [call_obj.args[0] for call_obj in mock_read.call_args_list]

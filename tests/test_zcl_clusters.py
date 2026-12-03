@@ -1194,9 +1194,11 @@ async def test_thermostat_system_type_write() -> None:
 
     hvac = zcl.clusters.hvac
     cluster = hvac.Thermostat(MagicMock())
-    success_response = [
-        [foundation.WriteAttributesStatusRecord(status=foundation.Status.SUCCESS)]
-    ]
+    success_response = foundation.WriteAttributesResponseSchema(
+        status_records=[
+            foundation.WriteAttributesStatusRecord(status=foundation.Status.SUCCESS)
+        ]
+    )
 
     write_mock = AsyncMock(return_value=success_response)
 

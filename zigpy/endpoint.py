@@ -10,7 +10,7 @@ import zigpy.profiles
 import zigpy.types as t
 import zigpy.util
 import zigpy.zcl
-from zigpy.zcl.foundation import DefaultResponse, GeneralCommand, Status as ZCLStatus
+from zigpy.zcl.foundation import GeneralCommand, Status as ZCLStatus
 from zigpy.zdo.types import Status as ZDOStatus
 
 if TYPE_CHECKING:
@@ -116,6 +116,7 @@ class BaseEndpoint(
         retries: int | None = None,
         retry_delay: float | None = None,
         aps_encryption: bool = False,
+        accept_default_response: bool = True,
     ):
         raise NotImplementedError
 
@@ -250,19 +251,19 @@ class Endpoint(BaseEndpoint["ZigbeeDevice"]):
     async def group_membership_scan(self) -> None:
         """Sync up group membership."""
         try:
-            res = await self.groups.get_membership(groups=[])
+            res = await self.groups.get_membership(
+                groups=[], accept_default_response=False
+            )
         except AttributeError:
             return
-        except zigpy.exceptions.InvalidDefaultResponse as exc:
+        except (
+            zigpy.exceptions.InvalidDefaultResponse,
+            zigpy.exceptions.UnexpectedDefaultResponse,
+        ) as exc:
             self.debug("Device does not support group commands: %s", exc)
             return
         except (TimeoutError, zigpy.exceptions.ZigbeeException):
             self.debug("Failed to sync-up group membership")
-            return
-
-        # TODO: can a device send a successful default response here?
-        if isinstance(res, DefaultResponse):
-            self.debug("Device does not support group commands: %s", res)
             return
 
         groups = set(res[1])
@@ -307,6 +308,7 @@ class Endpoint(BaseEndpoint["ZigbeeDevice"]):
         retries: int | None = None,
         retry_delay: float | None = None,
         aps_encryption: bool = False,
+        accept_default_response: bool = True,
     ):
         if self.profile_id == zigpy.profiles.zll.PROFILE_ID and not (
             cluster == zigpy.zcl.clusters.lightlink.LightLink.cluster_id
@@ -331,6 +333,7 @@ class Endpoint(BaseEndpoint["ZigbeeDevice"]):
             retries=retries,
             retry_delay=retry_delay,
             aps_encryption=aps_encryption,
+            accept_default_response=accept_default_response,
         )
 
     async def reply(
