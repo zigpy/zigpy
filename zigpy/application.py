@@ -310,7 +310,11 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         try:
             await self.permit(0)
         except zigpy.exceptions.DeliveryError as e:
-            if e.status != t.MACStatus.MAC_CHANNEL_ACCESS_FAILURE:
+            # Radio libraries not yet raising typed errors only report the status
+            if not (
+                isinstance(e, zigpy.exceptions.ChannelAccessFailureError)
+                or e.status == t.MACStatus.MAC_CHANNEL_ACCESS_FAILURE
+            ):
                 raise
 
             # Some radios (like the Conbee) can fail to deliver the startup broadcast
@@ -960,7 +964,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
         # Cancel all pending requests for the device
         dev._concurrent_requests_semaphore.cancel_waiting(
-            zigpy.exceptions.DeliveryError("Device has re-joined the network")
+            zigpy.exceptions.EnqueueError("Device has re-joined the network")
         )
 
         if new_join:
@@ -1107,7 +1111,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
             return
 
         dev._concurrent_requests_semaphore.cancel_waiting(
-            zigpy.exceptions.DeliveryError("Device has left the network")
+            zigpy.exceptions.EnqueueError("Device has left the network")
         )
 
         self.listener_event("device_left", dev)
