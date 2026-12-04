@@ -2,6 +2,7 @@ import pytest
 
 import zigpy.device
 import zigpy.endpoint
+import zigpy.exceptions
 import zigpy.group
 import zigpy.types as t
 import zigpy.zcl
@@ -221,6 +222,7 @@ async def test_group_ep_request(group_endpoint):
             0x0006,  # cluster
             1,  # sequence
             b"\x01\x01\x01",  # data
+            accept_default_response=True,
         )
     ]
 
@@ -310,6 +312,24 @@ async def test_group_request(group):
 
     assert res.status is zigpy.zcl.foundation.Status.SUCCESS
     assert res.command_id == data[2]
+
+
+async def test_group_request_no_default_response(group):
+    """A multicast request expecting a specific response cannot receive one."""
+    group.application.send_packet = AsyncMock()
+    data = b"\x01\x02\x03\x04\x05"
+
+    with pytest.raises(zigpy.exceptions.UnexpectedDefaultResponse) as exc_info:
+        await group.request(
+            sentinel.profile,
+            sentinel.cluster,
+            sentinel.sequence,
+            data,
+            accept_default_response=False,
+        )
+
+    assert exc_info.value.command_id == data[2]
+    assert group.application.send_packet.call_count == 1
 
 
 def test_update_group_membership_remove_member(groups, endpoint):
