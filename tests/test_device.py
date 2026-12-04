@@ -2849,6 +2849,35 @@ async def test_request_cancelled_while_waiting_is_not_retried(app) -> None:
     assert app.send_packet.mock_calls == []
 
 
+async def test_radio_details_deprecated(dev) -> None:
+    with pytest.deprecated_call():
+        dev.radio_details(lqi=120, rssi=-45)
+
+    assert dev.lqi == 120
+    assert dev.rssi == -45
+
+    with pytest.deprecated_call():
+        dev.radio_details(lqi=99)
+
+    assert dev.lqi == 99
+    assert dev.rssi == -45
+
+    with pytest.deprecated_call():
+        dev.radio_details(rssi=-80)
+
+    assert dev.lqi == 99
+    assert dev.rssi == -80
+
+
+async def test_update_last_seen_deprecated(dev) -> None:
+    assert dev.last_seen is None
+
+    with pytest.deprecated_call():
+        dev.update_last_seen()
+
+    assert dev.last_seen is not None
+
+
 def _make_default_responding_device(app, status: foundation.Status) -> device.Device:
     """Create a device that answers every ZCL request with a default response."""
     dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
