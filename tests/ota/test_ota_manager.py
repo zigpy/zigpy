@@ -1634,6 +1634,68 @@ async def test_ota_manager_late_query_response_does_not_extend_upgrade_end() -> 
     ]
 
 
+@patch("zigpy.ota.manager.MAX_TIME_WITHOUT_PROGRESS", 0.3)
+@patch("zigpy.ota.manager.FINAL_BLOCK_TIMEOUT", 2.0)
+async def test_ota_manager_failed_query_response_does_not_end_upgrade_end() -> None:
+    """Test that a Query Next Image Response failing after the Upgrade End Request
+    does not end the update before the Upgrade End Response is sent.
+    """
+    assert FW_IMAGE.firmware is not None
+    header = FW_IMAGE.firmware.header
+
+    async def image_notify() -> None:
+        pass
+
+    # Sending the Upgrade End Response takes a while
+    dev, ota, log, wake_up = _make_sleepy_device(
+        image_notify, upgrade_end_response_delay=0.3
+    )
+    loop = asyncio.get_running_loop()
+    loop.call_later(0, wake_up)
+
+    async def query_next_image_response(*args, **kwargs) -> None:
+        # The answer to the query is still being sent when the device sends Upgrade
+        # End, and it fails
+        while "upgrade_end" not in log:
+            await asyncio.sleep(0.01)
+
+        await asyncio.sleep(0.05)
+        log.append("query_next_image_response:error")
+        raise DeliveryError("Failed to deliver packet")
+
+    def upgrade_end() -> None:
+        log.append("upgrade_end")
+        dev.application.packet_received(
+            make_packet(
+                dev,
+                ota,
+                "upgrade_end",
+                status=foundation.Status.SUCCESS,
+                manufacturer_code=header.manufacturer_id,
+                image_type=header.image_type,
+                file_version=header.file_version,
+            )
+        )
+
+    loop.call_later(0.1, upgrade_end)
+
+    dev.ota_in_progress = True
+
+    with patch.object(ota, "query_next_image_response", query_next_image_response):
+        async with asyncio.timeout(5):
+            status = await update_firmware(dev, FW_IMAGE)
+
+    # The update ends with the result of the Upgrade End, not the failed query
+    assert status == foundation.Status.SUCCESS
+    assert log == [
+        "image_notify",
+        "query_next_image",
+        "upgrade_end",
+        "query_next_image_response:error",
+        "upgrade_end_response",
+    ]
+
+
 async def test_ota_manager_cancelled_during_notify() -> None:
     """Test that cancelling the OTA while the image notify is pending cleans up."""
 

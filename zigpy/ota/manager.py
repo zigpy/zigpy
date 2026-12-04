@@ -221,19 +221,22 @@ class OTAManager:
             self.device.debug("OTA query_next_image handler exception", exc_info=ex)
             status = foundation.Status.FAILURE
 
+        if self._upgrade_end_received:
+            # `_upgrade_end` finishes the OTA with its own result and has set the final
+            # timeout. A query answered (or failed) after the Upgrade End Request must
+            # neither end the OTA first nor replace that timeout.
+            return
+
         if status != foundation.Status.SUCCESS:
             self._finish(status)
         elif (
             not self._block_requested
             and not self._first_block_timeout_armed
-            and not self._upgrade_end_received
             and not self._upgrade_end_future.done()
         ):
             # The device may take a while to start the transfer after accepting the
             # image, the shorter timeout applies once it has requested a block. This
             # is only armed once, so repeated queries cannot extend the wait forever.
-            # A query answered after an Upgrade End Request must not replace its
-            # timeout.
             self._first_block_timeout_armed = True
             self._stall_timer.reschedule(FIRST_BLOCK_TIMEOUT)
 
@@ -372,7 +375,8 @@ class OTAManager:
         # request arrived just before the timer would have expired. This is only done
         # once, so repeated requests cannot extend the wait forever, and block requests,
         # block sends and query responses afterwards no longer move the timer
-        # (`_on_block_request`, `_on_block_sent`, `_image_query_req`).
+        # (`_on_block_request`, `_on_block_sent`, `_image_query_req`). A query response
+        # that fails afterwards no longer ends the OTA either.
         if not self._upgrade_end_received and not self._upgrade_end_future.done():
             self._upgrade_end_received = True
             self._stall_timer.reschedule(FINAL_BLOCK_TIMEOUT)
