@@ -85,6 +85,7 @@ class OTAManager:
         self._device_responded = False
         self._block_requested = False
         self._first_block_timeout_armed = False
+        self._upgrade_end_received = False
 
         self.stack = contextlib.ExitStack()
 
@@ -174,9 +175,23 @@ class OTAManager:
 
         self._block_requested = True
 
-        # The transfer has started, so we no longer need to wait for the first block
-        if not self._upgrade_end_future.done():
+        # The transfer has started, so we no longer need to wait for the first block.
+        # A block request after an Upgrade End Request must not shorten its timeout.
+        if not self._upgrade_end_future.done() and not self._upgrade_end_received:
             self._stall_timer.reschedule(MAX_TIME_WITHOUT_PROGRESS)
+
+    def _on_block_sent(self, end_offset: int) -> None:
+        """Restart the stall timer after a block has been sent."""
+        # Once the device has sent its Upgrade End Request, `_upgrade_end` sets the
+        # final timeout. A block whose send completes late (e.g. a retried attempt)
+        # must not shorten it.
+        if self._upgrade_end_received:
+            return
+
+        if end_offset < len(self._image_data):
+            self._stall_timer.reschedule(MAX_TIME_WITHOUT_PROGRESS)
+        else:
+            self._stall_timer.reschedule(FINAL_BLOCK_TIMEOUT)
 
     async def _image_query_req(
         self, hdr: foundation.ZCLHeader, command: QueryNextImageCommand
@@ -205,6 +220,12 @@ class OTAManager:
         except Exception as ex:  # noqa: BLE001
             self.device.debug("OTA query_next_image handler exception", exc_info=ex)
             status = foundation.Status.FAILURE
+
+        if self._upgrade_end_received:
+            # `_upgrade_end` finishes the OTA with its own result and has set the final
+            # timeout. A query answered (or failed) after the Upgrade End Request must
+            # neither end the OTA first nor replace that timeout.
+            return
 
         if status != foundation.Status.SUCCESS:
             self._finish(status)
@@ -263,10 +284,7 @@ class OTAManager:
                     tsn=hdr.tsn,
                 )
 
-            if command.file_offset + len(block) < len(self._image_data):
-                self._stall_timer.reschedule(MAX_TIME_WITHOUT_PROGRESS)
-            else:
-                self._stall_timer.reschedule(FINAL_BLOCK_TIMEOUT)
+            self._on_block_sent(command.file_offset + len(block))
 
             # Image block requests can sometimes succeed after the device aborts the
             # update. We should not allow the progress callback to be called.
@@ -330,10 +348,7 @@ class OTAManager:
                         image_data=block,
                     )
 
-                if offset < len(self._image_data):
-                    self._stall_timer.reschedule(MAX_TIME_WITHOUT_PROGRESS)
-                else:
-                    self._stall_timer.reschedule(FINAL_BLOCK_TIMEOUT)
+                self._on_block_sent(offset)
 
                 if (
                     self.progress_callback is not None
@@ -354,6 +369,17 @@ class OTAManager:
     ) -> None:
         """Handle upgrade end request."""
         self._on_device_request()
+
+        # The device has ended the transfer and this handler finishes the OTA once its
+        # answer is sent. Don't let the stall timer end it first with `TIMEOUT` when the
+        # request arrived just before the timer would have expired. This is only done
+        # once, so repeated requests cannot extend the wait forever, and block requests,
+        # block sends and query responses afterwards no longer move the timer
+        # (`_on_block_request`, `_on_block_sent`, `_image_query_req`). A query response
+        # that fails afterwards no longer ends the OTA either.
+        if not self._upgrade_end_received and not self._upgrade_end_future.done():
+            self._upgrade_end_received = True
+            self._stall_timer.reschedule(FINAL_BLOCK_TIMEOUT)
 
         if command.status != foundation.Status.SUCCESS:
             # A failed upgrade gets a successful Default Response, never an Upgrade End
