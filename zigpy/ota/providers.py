@@ -551,7 +551,9 @@ class BaseZ2MProvider(BaseOtaProvider):
                 "manufacturer_id": fw["manufacturerCode"],
                 "image_type": fw["imageType"],
                 "checksum": "sha512:" + fw["sha512"],
-                "file_size": fw["fileSize"],
+                # `fileSize` is the total image size from the OTA header, not the size
+                # of the file itself: the two differ for wrapped images (e.g. IKEA's
+                # signed containers). The SHA512 checksum covers the whole file.
                 "manufacturer_names": tuple(fw.get("manufacturerName", [])),
                 "model_names": tuple([fw["modelId"]] if "modelId" in fw else []),
                 "min_current_file_version": fw.get("minFileVersion"),
