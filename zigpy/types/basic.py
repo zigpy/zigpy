@@ -1092,8 +1092,13 @@ class LVList(list, Generic[_T, _V], metaclass=KwargTypeMeta):
         assert self._length_type is not None
         assert self._item_type is not None
 
+        # Items already of the item type are not rebuilt: that would drop their state,
+        # such as the non-value of a ZCL string
         return self._length_type(len(self)).serialize() + b"".join(
-            [self._item_type(i).serialize() for i in self]
+            [
+                (i if type(i) is self._item_type else self._item_type(i)).serialize()
+                for i in self
+            ]
         )
 
     @classmethod

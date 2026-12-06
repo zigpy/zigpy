@@ -82,6 +82,25 @@ def test_read_attributes_rsp_octet_string_non_value():
     assert schema(status_records=rsp.status_records).serialize() == payload
 
 
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\x48\x41\x02\x00\xff\x02ab",  # Array of octet strings
+        b"\x48\x42\x02\x00\xff\x02ab",  # Array of character strings
+        b"\x50\x43\x01\x00\xff\xff",  # Set of long octet strings
+        b"\x51\x44\x01\x00\xff\xff",  # Bag of long character strings
+    ],
+)
+def test_collection_string_non_value(data):
+    # A non-value inside a collection stays one when the collection is serialized
+    tv, rest = foundation.TypeValue.deserialize(data)
+    assert rest == b""
+
+    items = tv.value.value
+    assert items[0].invalid is True
+    assert tv.serialize() == data
+
+
 def test_attribute_reporting_config_0():
     arc = foundation.AttributeReportingConfig()
     arc.direction = foundation.ReportingDirection.SendReports

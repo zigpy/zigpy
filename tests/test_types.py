@@ -426,6 +426,12 @@ def test_wide_lvbytes_has_no_non_value():
     with pytest.raises(ValueError):
         LVBytes32.deserialize(b"\xff\xff\xff\xffabc")
 
+    r = LVBytes32(b"")
+    r.invalid = True
+
+    with pytest.raises(ValueError, match="has no non-value"):
+        r.serialize()
+
 
 def test_long_octet_string_255_octets():
     # 0xFF is only the non-value of the one-octet prefix
