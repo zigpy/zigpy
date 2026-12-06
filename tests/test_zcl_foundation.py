@@ -58,6 +58,30 @@ def test_read_attribute_record():
     assert ser == orig
 
 
+def test_read_attributes_rsp_octet_string_non_value():
+    # An octet string attribute set to the non-value (length 0xFF, no data), then a
+    # character string attribute: both records are parsed
+    payload = (
+        b"\x0a\x00" + b"\x00" + b"\x41" + b"\xff"
+        b"\x04\x00" + b"\x00" + b"\x42" + b"\x03ABC"
+    )
+    schema = foundation.GENERAL_COMMANDS[
+        foundation.GeneralCommand.Read_Attributes_rsp
+    ].schema
+
+    rsp, rest = schema.deserialize(payload)
+    assert rest == b""
+
+    product_code, manufacturer = rsp.status_records
+    assert product_code.attrid == 0x000A
+    assert product_code.value.value == b""
+    assert product_code.value.value.invalid is True
+    assert manufacturer.attrid == 0x0004
+    assert manufacturer.value.value == "ABC"
+
+    assert schema(status_records=rsp.status_records).serialize() == payload
+
+
 def test_attribute_reporting_config_0():
     arc = foundation.AttributeReportingConfig()
     arc.direction = foundation.ReportingDirection.SendReports

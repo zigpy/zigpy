@@ -395,6 +395,46 @@ def test_lvbytes_0_len():
     assert t.LVBytes(b"").serialize() == b"\00"
 
 
+@pytest.mark.parametrize(
+    ("cls", "non_value"),
+    [
+        (t.LVBytes, b"\xff"),
+        (t.LimitedLVBytes(16), b"\xff"),
+        (t.LongOctetString, b"\xff\xff"),
+    ],
+)
+def test_octet_string_invalid(cls, non_value):
+    # The all-ones length is the non-value, no octet data follows it
+    r, rest = cls.deserialize(non_value + b"abcd")
+    assert r == b""
+    assert r.invalid is True
+    assert rest == b"abcd"
+
+    assert r.serialize() == non_value
+
+    # An empty octet string is not the non-value
+    r, rest = cls.deserialize(b"\x00" * len(non_value))
+    assert r.invalid is False
+    assert r.serialize() == b"\x00" * len(non_value)
+
+
+def test_wide_lvbytes_has_no_non_value():
+    # A four octet prefix (OTA sub-elements, EZSP) is not a ZCL octet string
+    class LVBytes32(t.LVBytes):
+        _prefix_length = 4
+
+    with pytest.raises(ValueError):
+        LVBytes32.deserialize(b"\xff\xff\xff\xffabc")
+
+
+def test_long_octet_string_255_octets():
+    # 0xFF is only the non-value of the one-octet prefix
+    data = b"\xbe" * 255
+    r, rest = t.LongOctetString.deserialize(b"\xff\x00" + data + b"xy")
+    assert r == data
+    assert rest == b"xy"
+
+
 def test_character_string():
     assert t.CharacterString() == ""
 

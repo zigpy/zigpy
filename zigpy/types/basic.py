@@ -888,9 +888,32 @@ class Double(BaseFloat, exponent_bits=11, fraction_bits=52):
 
 
 class LVBytes(bytes):
+    """ZCL octet string: data prefixed by its length in octets.
+
+    The all-ones prefix is the non-value (`invalid`), with no data following it. Only
+    the ZCL octet strings (one and two octet prefixes) have a non-value, wider
+    prefixes used outside of the ZCL do not.
+    """
+
     _prefix_length = 1
+    invalid = False
+
+    @classmethod
+    def _non_value_length(cls) -> int | None:
+        if cls._prefix_length > 2:
+            return None
+
+        return (1 << (8 * cls._prefix_length)) - 1
 
     def serialize(self):
+        if self.invalid:
+            non_value = self._non_value_length()
+
+            if non_value is None:
+                raise ValueError(f"{type(self).__name__} has no non-value")
+
+            return non_value.to_bytes(self._prefix_length, "little")
+
         if len(self) >= pow(256, self._prefix_length) - 1:
             raise ValueError("OctetString is too long")
         return len(self).to_bytes(self._prefix_length, "little", signed=False) + self
@@ -901,6 +924,11 @@ class LVBytes(bytes):
             raise ValueError("Data is too short")
 
         num_bytes = int.from_bytes(data[: cls._prefix_length], "little")
+
+        if num_bytes == cls._non_value_length():
+            r = cls(b"")
+            r.invalid = True
+            return r, data[cls._prefix_length :]
 
         if len(data) < cls._prefix_length + num_bytes:
             raise ValueError("Data is too short")
