@@ -39,6 +39,7 @@ from zigpy.exceptions import DeliveryError
 import zigpy.listeners
 from zigpy.ota.manager import update_firmware
 from zigpy.profiles import zha, zll
+import zigpy.state
 import zigpy.store
 import zigpy.types as t
 import zigpy.util
@@ -806,6 +807,9 @@ class ZigbeeDevice(BaseDevice):
         self.node_desc: zdo_t.NodeDescriptor | None = None
         self._requests: dict[ResponseKey, asyncio.Future] = {}
         self._relays: t.Relays | None = None
+        # Outcome of each unicast request since startup, counted once per request
+        # rather than per attempt: `delivered`, `delivered_after_retry`, `failed`
+        self.delivery_counters = zigpy.state.CounterGroup("delivery")
         self._skip_configuration: bool = False
         self._send_sequence: int = 0
 
@@ -1409,6 +1413,7 @@ class ZigbeeDevice(BaseDevice):
 
                     if not expect_reply:
                         await send_request(attempt=attempt)
+                        self._count_delivery(attempt)
                         return None
 
                     assert rsp_key is not None
@@ -1421,7 +1426,9 @@ class ZigbeeDevice(BaseDevice):
                     try:
                         await send_request(attempt=attempt)
                         async with asyncio_timeout(timeout):
-                            return await future
+                            response = await future
+                        self._count_delivery(attempt)
+                        return response
                     finally:
                         if not future.done():
                             future.cancel()
@@ -1442,6 +1449,7 @@ class ZigbeeDevice(BaseDevice):
                 )
 
                 if attempt >= max_attempts - 1:
+                    self.delivery_counters["failed"].increment()
                     raise
 
                 await asyncio.sleep(retry_delay)
@@ -1857,6 +1865,13 @@ class ZigbeeDevice(BaseDevice):
             self._skip_configuration = should_skip_configuration
         else:
             self._skip_configuration = False
+
+    def _count_delivery(self, attempt: int) -> None:
+        """Count a request that reached the device on the given attempt."""
+        if attempt == 0:
+            self.delivery_counters["delivered"].increment()
+        else:
+            self.delivery_counters["delivered_after_retry"].increment()
 
     @property
     def relays(self) -> t.Relays | None:

@@ -2617,6 +2617,31 @@ async def test_request_retry_success(app) -> None:
 
     assert len(app.send_packet.mock_calls) == 3
 
+    # Counted once for the request, not once per attempt
+    assert dev.delivery_counters["delivered_after_retry"] == 1
+    assert dev.delivery_counters["delivered"] == 0
+    assert dev.delivery_counters["failed"] == 0
+
+
+async def test_request_delivery_counted(app) -> None:
+    """Test a request delivered on the first attempt is counted."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    await dev.request(
+        profile=0x1234,
+        cluster=0x0006,
+        src_ep=1,
+        dst_ep=1,
+        sequence=0xDE,
+        data=b"test data",
+        expect_reply=False,
+    )
+
+    assert dev.delivery_counters["delivered"] == 1
+    assert dev.delivery_counters["delivered_after_retry"] == 0
+    assert dev.delivery_counters["failed"] == 0
+
 
 async def test_request_retry_failure(app) -> None:
     """Test retry logic when all attempts fail."""
@@ -2646,6 +2671,9 @@ async def test_request_retry_failure(app) -> None:
             use_ieee=False,
             retries=3,
         )
+
+    assert dev.delivery_counters["failed"] == 1
+    assert dev.delivery_counters["delivered"] == 0
 
     packet = t.ZigbeePacket(
         priority=None,
@@ -2846,6 +2874,8 @@ async def test_request_cancelled_while_waiting_is_not_retried(app) -> None:
         assert dev._concurrent_requests_semaphore.waiting_requests == 0
 
     assert app.send_packet.mock_calls == []
+    # Never sent, so it says nothing about the link to the device
+    assert dev.delivery_counters["failed"] == 0
 
 
 async def test_radio_details_deprecated(dev) -> None:
