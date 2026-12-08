@@ -419,6 +419,68 @@ def test_attribute_report_unconvertible_value(app_mock, bad_value) -> None:
     assert metering.get(Metering.AttributeDefs.current_summ_delivered) is None
 
 
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        foundation.TypeValue(
+            type=foundation.DataTypeId.string, value=t.CharacterString("abc")
+        ),
+        foundation.TypeValue(type=foundation.DataTypeId.int64, value=t.int64s(-1)),
+        foundation.TypeValue(
+            type=foundation.DataTypeId.data16, value=t.data16([0x01, 0x02])
+        ),
+        foundation.TypeValue(type=foundation.DataTypeId.array, value=[1]),
+    ],
+)
+async def test_read_attributes_unconvertible_value(app_mock, bad_value) -> None:
+    """A read value that does not fit its attribute's type fails that attribute alone."""
+    dev = add_initialized_device(app_mock, nwk=0x1234, ieee=make_ieee(1))
+    metering = Metering(dev.endpoints[1])
+    dev.endpoints[1].add_input_cluster(Metering.cluster_id, metering)
+
+    events = []
+    metering.on_event(AttributeReadEvent.event_type, events.append)
+
+    read_rsp = foundation.GENERAL_COMMANDS[
+        foundation.GeneralCommand.Read_Attributes_rsp
+    ].schema(
+        status_records=[
+            foundation.ReadAttributeRecord(
+                attrid=Metering.AttributeDefs.current_summ_delivered.id,
+                status=foundation.Status.SUCCESS,
+                value=bad_value,
+            ),
+            foundation.ReadAttributeRecord(
+                attrid=Metering.AttributeDefs.divisor.id,
+                status=foundation.Status.SUCCESS,
+                value=foundation.TypeValue(
+                    type=foundation.DataTypeId.uint24, value=t.uint24_t(1000)
+                ),
+            ),
+        ]
+    )
+
+    with patch.object(
+        metering, "read_attributes_raw", AsyncMock(return_value=read_rsp)
+    ):
+        success, failure = await metering.read_attributes(
+            [
+                Metering.AttributeDefs.current_summ_delivered,
+                Metering.AttributeDefs.divisor,
+            ]
+        )
+
+    assert success == {Metering.AttributeDefs.divisor: 1000}
+    assert failure == {
+        Metering.AttributeDefs.current_summ_delivered: (
+            foundation.Status.INVALID_DATA_TYPE
+        )
+    }
+    assert [(e.attribute_name, e.value) for e in events] == [("divisor", 1000)]
+    assert metering.get(Metering.AttributeDefs.divisor) == 1000
+    assert metering.get(Metering.AttributeDefs.current_summ_delivered) is None
+
+
 def test_handle_request_unknown(cluster):
     hdr = MagicMock(auto_spec=foundation.ZCLHeader)
     hdr.command_id = 0x42

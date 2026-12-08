@@ -1518,7 +1518,21 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                     # real device.
                     value = None
                 else:
-                    value = _convert_attribute_value(attr_def, record.value)
+                    try:
+                        value = _convert_attribute_value(attr_def, record.value)
+                    except (ValueError, TypeError):
+                        self.warning(
+                            "Dropping read value %r of attribute %s: it does not fit"
+                            " type %s",
+                            record.value,
+                            attr_def.name,
+                            attr_def.type,
+                            exc_info=True,
+                        )
+                        failure[attribute_map[attr_def]] = (
+                            foundation.Status.INVALID_DATA_TYPE
+                        )
+                        continue
 
                 success[attribute_map[attr_def]] = value
 
