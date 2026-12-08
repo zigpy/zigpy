@@ -96,6 +96,10 @@ MAX_DEVICE_CONCURRENCY = 2
 DEFAULT_FAST_POLL_TIMEOUT = 30
 DEFAULT_REQUEST_RETRIES = 2
 DEFAULT_REQUEST_RETRY_DELAY = 0.1
+# A sleeping end device only fetches what its parent holds for it when it wakes
+# up and polls. Retries 0.1 s apart all fall into the same nap, so space them
+# out enough for the next retry to meet the next poll.
+SLEEPY_DEVICE_RETRY_DELAY = 5.0
 
 AFTER_OTA_ATTR_READ_DELAY = 10
 
@@ -1324,6 +1328,15 @@ class ZigbeeDevice(BaseDevice):
         for ep in self.non_zdo_endpoints:
             await ep.remove_from_group(grp_id)
 
+    @property
+    def is_sleepy(self) -> bool:
+        """Whether the device turns its receiver off between polls of its parent."""
+        return (
+            self.node_desc is not None
+            and bool(self.node_desc.is_end_device)
+            and not self.node_desc.is_receiver_on_when_idle
+        )
+
     async def request(
         self,
         profile,
@@ -1345,7 +1358,11 @@ class ZigbeeDevice(BaseDevice):
             retries = DEFAULT_REQUEST_RETRIES
 
         if retry_delay is None:
-            retry_delay = DEFAULT_REQUEST_RETRY_DELAY
+            retry_delay = (
+                SLEEPY_DEVICE_RETRY_DELAY
+                if self.is_sleepy
+                else DEFAULT_REQUEST_RETRY_DELAY
+            )
 
         extended_timeout = False
 

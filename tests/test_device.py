@@ -16,6 +16,7 @@ from tests.conftest import (
 from zigpy import device, endpoint
 import zigpy.application
 from zigpy.datastructures import RequestLimiter
+import zigpy.device
 import zigpy.exceptions
 from zigpy.ota import OtaImagesResult
 import zigpy.ota.image
@@ -2905,3 +2906,51 @@ async def test_update_last_seen_deprecated(dev) -> None:
         dev.update_last_seen()
 
     assert dev.last_seen is not None
+
+
+@pytest.mark.parametrize(
+    ("logical_type", "rx_on_when_idle", "expected_delay"),
+    [
+        (zdo_t.LogicalType.EndDevice, False, zigpy.device.SLEEPY_DEVICE_RETRY_DELAY),
+        (zdo_t.LogicalType.EndDevice, True, zigpy.device.DEFAULT_REQUEST_RETRY_DELAY),
+        (zdo_t.LogicalType.Router, True, zigpy.device.DEFAULT_REQUEST_RETRY_DELAY),
+    ],
+)
+async def test_request_retry_delay_sleepy(
+    app, logical_type, rx_on_when_idle, expected_delay
+) -> None:
+    """Retries to a sleeping end device wait for its next poll."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc(logical_type=logical_type)
+    if rx_on_when_idle:
+        dev.node_desc.mac_capability_flags |= (
+            zdo_t.NodeDescriptor.MACCapabilityFlags.RxOnWhenIdle
+        )
+    assert dev.is_sleepy is (not rx_on_when_idle)
+
+    app.send_packet.side_effect = [
+        zigpy.exceptions.DeliveryError("Failure"),
+        None,
+    ]
+
+    with patch("zigpy.device.asyncio.sleep", new=AsyncMock()) as sleep:
+        await dev.request(
+            profile=0x1234,
+            cluster=0x0006,
+            src_ep=1,
+            dst_ep=1,
+            sequence=0xDE,
+            data=b"test data",
+            expect_reply=False,
+            use_ieee=False,
+        )
+
+    sleep.assert_awaited_once_with(expected_delay)
+    assert dev.delivery_counters["delivered_after_retry"] == 1
+
+
+async def test_is_sleepy_without_node_descriptor(app) -> None:
+    """A device whose node descriptor is unknown is not treated as sleepy."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = None
+    assert dev.is_sleepy is False
