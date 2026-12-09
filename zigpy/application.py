@@ -714,6 +714,9 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         shadow._relays = old_device._relays
         shadow.lqi = old_device.lqi
         shadow.rssi = old_device.rssi
+        # The shadow already counted the re-interview's own requests, so add to them
+        for name, counter in old_device.delivery_counters.items():
+            shadow.delivery_counters[name].increment(counter.value)
 
         # Collect group memberships and remove old endpoints from groups
         old_group_memberships: dict[int, set[int]] = {}

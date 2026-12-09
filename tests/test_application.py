@@ -2002,6 +2002,35 @@ async def test_device_reinterviewed_with_db(app):
     db_listener._remove_device.assert_awaited_once_with(old_dev, force_commit=False)
 
 
+async def test_device_reinterviewed_keeps_delivery_counters(app):
+    """Test delivery counts survive a re-interview, added to the shadow's own."""
+
+    ieee = make_ieee()
+    nwk = t.NWK(0x1234)
+
+    old_dev = app.add_device(ieee=ieee, nwk=nwk)
+    old_dev.node_desc = make_node_desc()
+    old_dev.delivery_counters["delivered"].increment(5)
+    old_dev.delivery_counters["failed"].increment(2)
+
+    shadow = zigpy.device.Device(app, ieee, nwk)
+    shadow.node_desc = make_node_desc()
+    shadow.status = zigpy.device.Status.ENDPOINTS_INIT
+    ep = shadow.add_endpoint(1)
+    ep.profile_id = 260
+    ep.device_type = 0x0100
+    ep.status = zigpy.endpoint.Status.ZDO_INIT
+    # Requests of the re-interview itself
+    shadow.delivery_counters["delivered"].increment(3)
+
+    app.devices[ieee] = shadow
+    await app._device_reinterviewed(old_dev, shadow)
+
+    assert shadow.delivery_counters["delivered"] == 8
+    assert shadow.delivery_counters["delivered_after_retry"] == 0
+    assert shadow.delivery_counters["failed"] == 2
+
+
 async def test_device_reinterviewed_skips_device_removed_during_swap(app):
     """A device removed while the old one is deleted from the DB is not re-registered."""
     ieee = make_ieee()

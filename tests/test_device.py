@@ -2623,6 +2623,44 @@ async def test_request_retry_success(app) -> None:
     assert dev.delivery_counters["failed"] == 0
 
 
+async def test_delivery_counters_start_at_zero(app) -> None:
+    """Test all delivery counters exist before the first request."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+
+    assert {name: c.value for name, c in dev.delivery_counters.items()} == {
+        "delivered": 0,
+        "delivered_after_retry": 0,
+        "failed": 0,
+    }
+    assert all(c.reset_count == 0 for c in dev.delivery_counters.values())
+
+
+async def test_request_delivery_counted_on_parsing_error(app) -> None:
+    """Test a reply that cannot be parsed still counts as delivered."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    async def send_packet(packet: t.ZigbeePacket) -> None:
+        for future in dev._requests.values():
+            future.set_exception(zigpy.exceptions.ParsingError())
+
+    app.send_packet.side_effect = send_packet
+
+    with pytest.raises(zigpy.exceptions.ParsingError):
+        await dev.request(
+            profile=0x1234,
+            cluster=0x0006,
+            src_ep=1,
+            dst_ep=1,
+            sequence=0xDE,
+            data=b"test data",
+            expect_reply=True,
+        )
+
+    assert dev.delivery_counters["delivered"] == 1
+    assert dev.delivery_counters["failed"] == 0
+
+
 async def test_request_delivery_counted(app) -> None:
     """Test a request delivered on the first attempt is counted."""
     dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
@@ -2876,6 +2914,60 @@ async def test_request_cancelled_while_waiting_is_not_retried(app) -> None:
     assert app.send_packet.mock_calls == []
     # Never sent, so it says nothing about the link to the device
     assert dev.delivery_counters["failed"] == 0
+
+
+async def test_request_retry_cancelled_while_waiting_counts_failure(app) -> None:
+    """A retry dropped from the queue still counts the attempt that went out."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    release = asyncio.Event()
+
+    async def hold_slot() -> None:
+        async with dev._concurrent_requests_semaphore(priority=t.PacketPriority.LOW):
+            await release.wait()
+
+    holder: asyncio.Task | None = None
+
+    async def send_packet(packet: t.ZigbeePacket) -> None:
+        nonlocal holder
+        # Another request takes the slot while this one waits to retry
+        holder = asyncio.create_task(hold_slot())
+        raise zigpy.exceptions.DeliveryError("Failure")
+
+    app.send_packet.side_effect = send_packet
+
+    request = asyncio.create_task(
+        dev.request(
+            profile=0x1234,
+            cluster=0x0006,
+            src_ep=1,
+            dst_ep=1,
+            sequence=0xDE,
+            data=b"",
+            expect_reply=False,
+            priority=t.PacketPriority.LOW,
+            retry_delay=0,
+        )
+    )
+
+    async with asyncio.timeout(1):
+        while dev._concurrent_requests_semaphore.waiting_requests < 1:
+            await asyncio.sleep(0)
+
+    dev._concurrent_requests_semaphore.cancel_waiting(
+        zigpy.exceptions.DeliveryError("Device has re-joined the network")
+    )
+
+    with pytest.raises(zigpy.exceptions.DeliveryError):
+        await request
+
+    release.set()
+    assert holder is not None
+    await holder
+
+    assert len(app.send_packet.mock_calls) == 1
+    assert dev.delivery_counters["failed"] == 1
 
 
 async def test_radio_details_deprecated(dev) -> None:

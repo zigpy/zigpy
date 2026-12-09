@@ -96,6 +96,7 @@ MAX_DEVICE_CONCURRENCY = 2
 DEFAULT_FAST_POLL_TIMEOUT = 30
 DEFAULT_REQUEST_RETRIES = 2
 DEFAULT_REQUEST_RETRY_DELAY = 0.1
+DELIVERY_COUNTERS = ("delivered", "delivered_after_retry", "failed")
 
 AFTER_OTA_ATTR_READ_DELAY = 10
 
@@ -810,6 +811,8 @@ class ZigbeeDevice(BaseDevice):
         # Outcome of each unicast request since startup, counted once per request
         # rather than per attempt: `delivered`, `delivered_after_retry`, `failed`
         self.delivery_counters = zigpy.state.CounterGroup("delivery")
+        for name in DELIVERY_COUNTERS:
+            self.delivery_counters[name] = zigpy.state.Counter(name)
         self._skip_configuration: bool = False
         self._send_sequence: int = 0
 
@@ -1434,11 +1437,16 @@ class ZigbeeDevice(BaseDevice):
                             future.cancel()
                         self._requests.pop(rsp_key, None)
             except zigpy.exceptions.ParsingError:
+                # The device did answer, we just could not parse the reply
+                self._count_delivery(attempt)
                 raise
             except Exception:
                 if not slot_acquired:
                     # Failed while waiting in the queue, e.g. `cancel_waiting()` when
                     # the device left or re-joined. Retrying would only re-queue it.
+                    if attempt > 0:
+                        # An earlier attempt did go out and failed
+                        self.delivery_counters["failed"].increment()
                     raise
 
                 LOGGER.debug(
