@@ -2411,6 +2411,43 @@ async def test_reinterview_failure_preserves_device(monkeypatch, dev, exception)
     )
 
 
+async def test_reinterview_failure_keeps_shadow_delivery_counts(monkeypatch, dev):
+    """The requests of a failed re-interview are counted on the restored device."""
+
+    async def mockrequest_success(*args, **kwargs):
+        return [0, None, [0, 1]]
+
+    async def mockepinit(self, *args, **kwargs):
+        self.status = endpoint.Status.ZDO_INIT
+        self.add_input_cluster(Basic.cluster_id)
+
+    async def mock_ep_get_model_info(self):
+        return "OldModel", "OldManufacturer"
+
+    monkeypatch.setattr(endpoint.Endpoint, "initialize", mockepinit)
+    monkeypatch.setattr(endpoint.Endpoint, "get_model_info", mock_ep_get_model_info)
+
+    dev.zdo.Active_EP_req = mockrequest_success
+    await dev.initialize()
+    dev._application.devices = {dev.ieee: dev}
+    dev.delivery_counters["delivered"].increment(2)
+
+    async def failing_node_descriptor(self) -> None:
+        # The shadow's request went out and failed
+        assert self is not dev
+        self.delivery_counters["failed"].increment()
+        raise TimeoutError
+
+    monkeypatch.setattr(device.Device, "get_node_descriptor", failing_node_descriptor)
+    dev._application._device_reinterviewed = AsyncMock()
+
+    await dev.reinterview()
+
+    assert dev._application.devices[dev.ieee] is dev
+    assert dev.delivery_counters["delivered"] == 2
+    assert dev.delivery_counters["failed"] == 1
+
+
 async def test_reinterview_discards_shadow_when_device_removed(monkeypatch, dev):
     """A device removed while its shadow is interviewed is not registered again."""
     dev._application.devices = {dev.ieee: dev}
@@ -2968,6 +3005,63 @@ async def test_request_retry_cancelled_while_waiting_counts_failure(app) -> None
 
     assert len(app.send_packet.mock_calls) == 1
     assert dev.delivery_counters["failed"] == 1
+
+
+@pytest.mark.parametrize("cancel_during", ["retry_delay", "slot_wait"])
+async def test_request_task_cancelled_after_failed_attempt(app, cancel_during) -> None:
+    """Cancelling the task after an attempt went out and failed counts a failure."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    release = asyncio.Event()
+    holder: asyncio.Task | None = None
+
+    async def hold_slot() -> None:
+        async with dev._concurrent_requests_semaphore(priority=t.PacketPriority.LOW):
+            await release.wait()
+
+    async def send_packet(packet: t.ZigbeePacket) -> None:
+        nonlocal holder
+        if cancel_during == "slot_wait":
+            holder = asyncio.create_task(hold_slot())
+        raise zigpy.exceptions.DeliveryError("Failure")
+
+    app.send_packet.side_effect = send_packet
+
+    request = asyncio.create_task(
+        dev.request(
+            profile=0x1234,
+            cluster=0x0006,
+            src_ep=1,
+            dst_ep=1,
+            sequence=0xDE,
+            data=b"",
+            expect_reply=False,
+            priority=t.PacketPriority.LOW,
+            retry_delay=10 if cancel_during == "retry_delay" else 0,
+        )
+    )
+
+    async with asyncio.timeout(1):
+        if cancel_during == "retry_delay":
+            while not app.send_packet.mock_calls:
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.01)
+        else:
+            while dev._concurrent_requests_semaphore.waiting_requests < 1:
+                await asyncio.sleep(0)
+
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    release.set()
+    if holder is not None:
+        await holder
+
+    assert len(app.send_packet.mock_calls) == 1
+    assert dev.delivery_counters["failed"] == 1
+    assert dev.delivery_counters["delivered"] == 0
 
 
 async def test_radio_details_deprecated(dev) -> None:

@@ -1037,8 +1037,10 @@ class ZigbeeDevice(BaseDevice):
                     self._application.listener_event("device_reinterview_failure", self)
                     return
 
-                # Discovery failed — restore old device
+                # Discovery failed — restore old device, keeping what the shadow's
+                # requests counted: their failures are likely why it failed
                 self._application.devices[self._ieee] = self
+                self._add_delivery_counts(shadow)
                 raise
 
             if self._shadow_removed(shadow):
@@ -1440,6 +1442,11 @@ class ZigbeeDevice(BaseDevice):
                 # The device did answer, we just could not parse the reply
                 self._count_delivery(attempt)
                 raise
+            except asyncio.CancelledError:
+                if attempt > 0:
+                    # Cancelled during a retry: the earlier attempt went out and failed
+                    self.delivery_counters["failed"].increment()
+                raise
             except Exception:
                 if not slot_acquired:
                     # Failed while waiting in the queue, e.g. `cancel_waiting()` when
@@ -1460,7 +1467,12 @@ class ZigbeeDevice(BaseDevice):
                     self.delivery_counters["failed"].increment()
                     raise
 
-                await asyncio.sleep(retry_delay)
+                try:
+                    await asyncio.sleep(retry_delay)
+                except asyncio.CancelledError:
+                    # This attempt went out and failed, and there will be no retry
+                    self.delivery_counters["failed"].increment()
+                    raise
                 continue
 
     def handle_message(
@@ -1880,6 +1892,11 @@ class ZigbeeDevice(BaseDevice):
             self.delivery_counters["delivered"].increment()
         else:
             self.delivery_counters["delivered_after_retry"].increment()
+
+    def _add_delivery_counts(self, other: ZigbeeDevice) -> None:
+        """Add the delivery counts of another object for the same device to ours."""
+        for name, counter in other.delivery_counters.items():
+            self.delivery_counters[name].increment(counter.value)
 
     @property
     def relays(self) -> t.Relays | None:
