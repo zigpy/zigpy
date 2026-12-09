@@ -1358,9 +1358,11 @@ class ZigbeeDevice(BaseDevice):
             retries = DEFAULT_REQUEST_RETRIES
 
         if retry_delay is None:
+            # During an OTA the device polls quickly for the next block, so it is
+            # effectively awake and a long delay would only slow the update down
             retry_delay = (
                 SLEEPY_DEVICE_RETRY_DELAY
-                if self.is_sleepy
+                if self.is_sleepy and not self.ota_in_progress
                 else DEFAULT_REQUEST_RETRY_DELAY
             )
 

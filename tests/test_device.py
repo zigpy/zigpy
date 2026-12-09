@@ -2909,19 +2909,41 @@ async def test_update_last_seen_deprecated(dev) -> None:
 
 
 @pytest.mark.parametrize(
-    ("logical_type", "rx_on_when_idle", "expected_delay"),
+    ("logical_type", "rx_on_when_idle", "ota_in_progress", "expected_delay"),
     [
-        (zdo_t.LogicalType.EndDevice, False, zigpy.device.SLEEPY_DEVICE_RETRY_DELAY),
-        (zdo_t.LogicalType.EndDevice, True, zigpy.device.DEFAULT_REQUEST_RETRY_DELAY),
-        (zdo_t.LogicalType.Router, True, zigpy.device.DEFAULT_REQUEST_RETRY_DELAY),
+        (
+            zdo_t.LogicalType.EndDevice,
+            False,
+            False,
+            zigpy.device.SLEEPY_DEVICE_RETRY_DELAY,
+        ),
+        (
+            zdo_t.LogicalType.EndDevice,
+            False,
+            True,
+            zigpy.device.DEFAULT_REQUEST_RETRY_DELAY,
+        ),
+        (
+            zdo_t.LogicalType.EndDevice,
+            True,
+            False,
+            zigpy.device.DEFAULT_REQUEST_RETRY_DELAY,
+        ),
+        (
+            zdo_t.LogicalType.Router,
+            True,
+            False,
+            zigpy.device.DEFAULT_REQUEST_RETRY_DELAY,
+        ),
     ],
 )
 async def test_request_retry_delay_sleepy(
-    app, logical_type, rx_on_when_idle, expected_delay
+    app, logical_type, rx_on_when_idle, ota_in_progress, expected_delay
 ) -> None:
-    """Retries to a sleeping end device wait for its next poll."""
+    """Retries to a sleeping end device wait for its next poll, except during OTA."""
     dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
     dev.node_desc = make_node_desc(logical_type=logical_type)
+    dev.ota_in_progress = ota_in_progress
     if rx_on_when_idle:
         dev.node_desc.mac_capability_flags |= (
             zdo_t.NodeDescriptor.MACCapabilityFlags.RxOnWhenIdle
