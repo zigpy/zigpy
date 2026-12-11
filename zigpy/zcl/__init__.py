@@ -635,6 +635,16 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                     if UNDEFINED in manuf_specific:
                         results.append(manuf_specific[UNDEFINED])
 
+                    # Attributes of a manufacturer-specific cluster are sent with a
+                    # manufacturer code unless they say otherwise, see
+                    # `_get_effective_manufacturer_code`
+                    if (
+                        UNDEFINED in maybe_manuf_specific
+                        and cls.cluster_id is not None
+                        and 0xFC00 <= cls.cluster_id <= 0xFFFF
+                    ):
+                        results.append(maybe_manuf_specific[UNDEFINED])
+
                 if not results:
                     raise KeyError(manufacturer_code)
 

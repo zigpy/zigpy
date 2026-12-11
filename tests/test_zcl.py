@@ -2296,6 +2296,93 @@ async def test_read_attribute_manufacturer_code_none_on_manuf_cluster():
     assert mock_read.mock_calls == [call([0x600B], manufacturer=None)]
 
 
+async def test_manuf_cluster_attribute_without_manufacturer_code(app_mock) -> None:
+    """Attributes of a manufacturer-specific cluster are found by manufacturer code.
+
+    An attribute without `is_manufacturer_specific` or `manufacturer_code` on a
+    cluster in the manufacturer-specific range is read with the device's manufacturer
+    code, so the read response and the reports carrying that code update it.
+    """
+
+    class ManufCluster(zcl.Cluster):
+        cluster_id = 0xFC57
+        ep_attribute = "manuf_cluster"
+        _skip_registry = True
+
+        class AttributeDefs(zcl.BaseAttributeDefs):
+            setting = foundation.ZCLAttributeDef(id=0x0001, type=t.uint8_t)
+
+    dev = add_initialized_device(app_mock, nwk=0x1234, ieee=make_ieee(1))
+    cluster = ManufCluster(dev.endpoints[1])
+    dev.endpoints[1].add_input_cluster(ManufCluster.cluster_id, cluster)
+
+    events = []
+    cluster.on_event(AttributeReadEvent.event_type, events.append)
+    cluster.on_event(AttributeReportedEvent.event_type, events.append)
+
+    read_rsp = foundation.GENERAL_COMMANDS[
+        foundation.GeneralCommand.Read_Attributes_rsp
+    ].schema(
+        status_records=[
+            foundation.ReadAttributeRecord(
+                attrid=0x0001,
+                status=foundation.Status.SUCCESS,
+                value=foundation.TypeValue(
+                    type=foundation.DataTypeId.uint8, value=t.uint8_t(7)
+                ),
+            )
+        ]
+    )
+
+    with patch.object(
+        cluster, "read_attributes_raw", AsyncMock(return_value=read_rsp)
+    ) as mock_read:
+        success, failure = await cluster.read_attributes(["setting"])
+
+    assert mock_read.mock_calls == [call([0x0001], manufacturer=dev.manufacturer_id)]
+    assert success == {"setting": 7}
+    assert failure == {}
+    assert cluster.get("setting") == 7
+    assert [(e.event_type, e.attribute_name, e.value) for e in events] == [
+        ("attribute_read", "setting", 7)
+    ]
+
+    # A report carrying the manufacturer code updates the same attribute
+    events.clear()
+    hdr = foundation.ZCLHeader.general(
+        tsn=1,
+        command_id=foundation.GeneralCommand.Report_Attributes,
+        manufacturer=dev.manufacturer_id,
+        direction=foundation.Direction.Server_to_Client,
+    )
+    report = foundation.GENERAL_COMMANDS[foundation.GeneralCommand.Report_Attributes]
+    cluster.handle_message(
+        hdr,
+        report.schema(
+            [
+                foundation.Attribute(
+                    attrid=0x0001,
+                    value=foundation.TypeValue(
+                        type=foundation.DataTypeId.uint8, value=t.uint8_t(9)
+                    ),
+                )
+            ]
+        ),
+    )
+
+    assert cluster.get("setting") == 9
+    assert [(e.event_type, e.attribute_name, e.value) for e in events] == [
+        ("attribute_report", "setting", 9)
+    ]
+    assert cluster._attr_cache._legacy_cache == {}
+
+    # Standard clusters keep requiring an explicit manufacturer-specific definition
+    with pytest.raises(KeyError):
+        Basic.find_attribute(
+            Basic.AttributeDefs.zcl_version.id, manufacturer_code=0x1234
+        )
+
+
 async def test_report_attributes_quirk_transforms_value(app_mock):
     """Test that quirks transforming values emit both reported and updated events."""
     MOTION_ATTRIBUTE = 0x0112  # Unknown attribute that triggers motion
