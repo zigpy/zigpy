@@ -2785,3 +2785,180 @@ async def test_blocked_device_coordinator_address(blocking_app):
     blocking_app.handle_join(nwk=0x0000, ieee=BLOCKED_IEEE, parent_nwk=None)
 
     assert blocking_app._blocked_device_nwks == {}
+
+
+UNKNOWN_DEVICE_DISCOVERY_INTERVAL = zigpy.application.UNKNOWN_DEVICE_DISCOVERY_INTERVAL
+
+
+def _ieee_addr_requests(app) -> list[t.ZigbeePacket]:
+    return [
+        c.args[0]
+        for c in app.send_packet.mock_calls
+        if c.args and c.args[0].cluster_id == zdo_t.ZDOCmd.IEEE_addr_req
+    ]
+
+
+async def test_unknown_device_discovery_rate_limited(app, caplog):
+    """Repeated packets and relay reports from an unknown NWK broadcast once per interval."""
+    with patch("zigpy.application.time") as mock_time, caplog.at_level(logging.DEBUG):
+        mock_time.monotonic.return_value = 1000
+
+        for _ in range(5):
+            app.packet_received(_make_packet(0x5976))
+        for _ in range(3):
+            app.handle_relays(nwk=0x5976, relays=[0x0000])
+        await _settle()
+
+        requests = _ieee_addr_requests(app)
+        assert len(requests) == 1
+        assert requests[0].dst == t.AddrModeAddress(
+            addr_mode=t.AddrMode.Broadcast,
+            address=t.BroadcastAddress.RX_ON_WHEN_IDLE,
+        )
+        assert "Skipping discovery for unknown device 0x5976" in caplog.text
+
+        # Still inside the cooldown window: no second broadcast
+        mock_time.monotonic.return_value = 1000 + UNKNOWN_DEVICE_DISCOVERY_INTERVAL - 1
+        app.packet_received(_make_packet(0x5976))
+        app.handle_relays(nwk=0x5976, relays=[0x0000])
+        await _settle()
+
+        assert len(_ieee_addr_requests(app)) == 1
+
+        # Once the cooldown expires, discovery runs again and re-arms the cooldown
+        mock_time.monotonic.return_value = 1000 + UNKNOWN_DEVICE_DISCOVERY_INTERVAL
+        app.packet_received(_make_packet(0x5976))
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+
+        assert len(_ieee_addr_requests(app)) == 2
+
+
+async def test_unknown_device_discovery_rate_limited_from_relays(app):
+    """Unknown-device discovery started from handle_relays is rate-limited too."""
+    app._discover_unknown_device = AsyncMock(spec_set=app._discover_unknown_device)
+
+    with patch("zigpy.application.time") as mock_time:
+        mock_time.monotonic.return_value = 1000
+        app.handle_relays(nwk=0x5976, relays=[0x0000])
+        app.handle_relays(nwk=0x5976, relays=[0x0000])
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+
+        app._discover_unknown_device.assert_called_once_with(0x5976)
+
+        mock_time.monotonic.return_value = 1000 + UNKNOWN_DEVICE_DISCOVERY_INTERVAL
+        app.handle_relays(nwk=0x5976, relays=[0x0000])
+        await _settle()
+
+        assert app._discover_unknown_device.call_count == 2
+
+
+async def test_unknown_device_discovery_independent_per_nwk(app):
+    """Different unknown NWKs are discovered independently and stale entries are pruned."""
+    app._discover_unknown_device = AsyncMock(spec_set=app._discover_unknown_device)
+
+    with patch("zigpy.application.time") as mock_time:
+        mock_time.monotonic.return_value = 1000
+        app.packet_received(_make_packet(0x1111))
+
+        mock_time.monotonic.return_value = 1005
+        app.packet_received(_make_packet(0x2222))
+
+        mock_time.monotonic.return_value = 1025
+        app.packet_received(_make_packet(0x3333))
+        # All three remain throttled on repeats
+        app.packet_received(_make_packet(0x1111))
+        app.packet_received(_make_packet(0x2222))
+        await _settle()
+
+        assert app._discover_unknown_device.mock_calls == [
+            call(0x1111),
+            call(0x2222),
+            call(0x3333),
+        ]
+
+        # At t=1035 (cutoff=1005), 0x1111 and 0x2222 expire while 0x3333 stays active;
+        # re-discovering 0x1111 moves it to the tail behind 0x3333
+        mock_time.monotonic.return_value = 1005 + UNKNOWN_DEVICE_DISCOVERY_INTERVAL
+        app.packet_received(_make_packet(0x1111))
+        await _settle()
+
+        assert list(app._unknown_device_last_discovery) == [0x3333, 0x1111]
+        assert app._discover_unknown_device.call_count == 4
+
+        # At t=1055 (cutoff=1025), 0x3333 expires while re-inserted 0x1111 remains active
+        mock_time.monotonic.return_value = 1025 + UNKNOWN_DEVICE_DISCOVERY_INTERVAL
+        app.packet_received(_make_packet(0x4444))
+        app.packet_received(_make_packet(0x1111))
+        await _settle()
+
+        assert list(app._unknown_device_last_discovery) == [0x1111, 0x4444]
+        assert app._discover_unknown_device.call_count == 5
+
+
+async def test_unknown_device_discovery_cleared_on_join(app):
+    """Resolving an NWK via handle_join clears its discovery cooldown."""
+    app._discover_unknown_device = AsyncMock(spec_set=app._discover_unknown_device)
+    ieee = make_ieee(0x40)
+
+    with patch("zigpy.application.time") as mock_time:
+        mock_time.monotonic.return_value = 1000
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+        app._discover_unknown_device.assert_called_once_with(0x5976)
+
+        # Green Power alias conflict checks (unknown IEEE) do not clear the cooldown
+        app.handle_join(nwk=0x5976, ieee=t.EUI64.UNKNOWN, parent_nwk=None)
+        assert 0x5976 in app._unknown_device_last_discovery
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+        assert app._discover_unknown_device.call_count == 1
+
+        app.handle_join(nwk=0x5976, ieee=ieee, parent_nwk=None, handle_rejoin=False)
+        assert 0x5976 not in app._unknown_device_last_discovery
+
+        # If the device is removed and the address reappears immediately, discover it
+        dev = app.devices.pop(ieee)
+        dev.on_remove()
+        mock_time.monotonic.return_value = 1005
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+
+        assert app._discover_unknown_device.call_count == 2
+
+
+async def test_unknown_device_discovery_cleared_on_leave(app):
+    """A leave indication clears any pending discovery cooldown for that NWK."""
+    app._discover_unknown_device = AsyncMock(spec_set=app._discover_unknown_device)
+    ieee = make_ieee(0x40)
+
+    with patch("zigpy.application.time") as mock_time:
+        mock_time.monotonic.return_value = 1000
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+        app._discover_unknown_device.assert_called_once_with(0x5976)
+
+        app.handle_leave(nwk=0x5976, ieee=ieee)
+        assert 0x5976 not in app._unknown_device_last_discovery
+
+        mock_time.monotonic.return_value = 1005
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+
+        assert app._discover_unknown_device.call_count == 2
+
+
+async def test_unknown_device_discovery_direct_call_not_throttled(app):
+    """Direct calls (such as topology scans) are not suppressed by packet cooldown."""
+    with patch("zigpy.application.time") as mock_time:
+        mock_time.monotonic.return_value = 1000
+        app.packet_received(_make_packet(0x5976))
+        await _settle()
+
+        assert len(_ieee_addr_requests(app)) == 1
+
+        # Explicit discovery (e.g. topology scan) bypasses packet-path rate limiting
+        await app._discover_unknown_device(0x5976)
+
+        assert len(_ieee_addr_requests(app)) == 2
