@@ -661,6 +661,14 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         resolved = self._resolve_device(device)
         resolved.original_signature = device.original_signature
 
+        if (
+            resolved is not device
+            and isinstance(device, ZigbeeDevice)
+            and isinstance(resolved, ZigbeeDevice)
+        ):
+            # A quirk built a new object: keep what the interview's requests counted
+            resolved.delivery_counters = device.delivery_counters
+
         self.devices[resolved.ieee] = resolved
         if self._dblistener is not None:
             resolved.add_context_listener(self._dblistener)
@@ -749,7 +757,10 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
         # Apply quirks, persist to DB, and register the device — but do NOT
         # fire the device_initialized listener event.  Callers (and ZHA)
-        # should listen for device_reinterviewed instead.
+        # should listen for device_reinterviewed instead.  The shadow already counted
+        # the re-interview's own requests, so add the old device's counts to them.
+        # Taken this late so requests that finished during the await are included.
+        shadow._add_delivery_counts(old_device)
         new_device = self._finalize_device(shadow)
 
         # Clear the reinterview flag so the new device isn't permanently stuck

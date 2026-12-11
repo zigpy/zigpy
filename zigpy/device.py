@@ -39,6 +39,7 @@ from zigpy.exceptions import DeliveryError
 import zigpy.listeners
 from zigpy.ota.manager import update_firmware
 from zigpy.profiles import zha, zll
+import zigpy.state
 import zigpy.store
 import zigpy.types as t
 import zigpy.util
@@ -95,6 +96,7 @@ MAX_DEVICE_CONCURRENCY = 2
 DEFAULT_FAST_POLL_TIMEOUT = 30
 DEFAULT_REQUEST_RETRIES = 2
 DEFAULT_REQUEST_RETRY_DELAY = 0.1
+DELIVERY_COUNTERS = ("delivered", "delivered_after_retry", "failed")
 
 AFTER_OTA_ATTR_READ_DELAY = 10
 
@@ -806,6 +808,11 @@ class ZigbeeDevice(BaseDevice):
         self.node_desc: zdo_t.NodeDescriptor | None = None
         self._requests: dict[ResponseKey, asyncio.Future] = {}
         self._relays: t.Relays | None = None
+        # Outcome of each unicast request since startup, counted once per request
+        # rather than per attempt: `delivered`, `delivered_after_retry`, `failed`
+        self.delivery_counters = zigpy.state.CounterGroup("delivery")
+        for name in DELIVERY_COUNTERS:
+            self.delivery_counters[name] = zigpy.state.Counter(name)
         self._skip_configuration: bool = False
         self._send_sequence: int = 0
 
@@ -1030,8 +1037,10 @@ class ZigbeeDevice(BaseDevice):
                     self._application.listener_event("device_reinterview_failure", self)
                     return
 
-                # Discovery failed — restore old device
+                # Discovery failed — restore old device, keeping what the shadow's
+                # requests counted: their failures are likely why it failed
                 self._application.devices[self._ieee] = self
+                self._add_delivery_counts(shadow)
                 raise
 
             if self._shadow_removed(shadow):
@@ -1409,6 +1418,7 @@ class ZigbeeDevice(BaseDevice):
 
                     if not expect_reply:
                         await send_request(attempt=attempt)
+                        self._count_delivery(attempt)
                         return None
 
                     assert rsp_key is not None
@@ -1421,17 +1431,29 @@ class ZigbeeDevice(BaseDevice):
                     try:
                         await send_request(attempt=attempt)
                         async with asyncio_timeout(timeout):
-                            return await future
+                            response = await future
+                        self._count_delivery(attempt)
+                        return response
                     finally:
                         if not future.done():
                             future.cancel()
                         self._requests.pop(rsp_key, None)
             except zigpy.exceptions.ParsingError:
+                # The device did answer, we just could not parse the reply
+                self._count_delivery(attempt)
+                raise
+            except asyncio.CancelledError:
+                if attempt > 0:
+                    # Cancelled during a retry: the earlier attempt went out and failed
+                    self.delivery_counters["failed"].increment()
                 raise
             except Exception:
                 if not slot_acquired:
                     # Failed while waiting in the queue, e.g. `cancel_waiting()` when
                     # the device left or re-joined. Retrying would only re-queue it.
+                    if attempt > 0:
+                        # An earlier attempt did go out and failed
+                        self.delivery_counters["failed"].increment()
                     raise
 
                 LOGGER.debug(
@@ -1442,9 +1464,15 @@ class ZigbeeDevice(BaseDevice):
                 )
 
                 if attempt >= max_attempts - 1:
+                    self.delivery_counters["failed"].increment()
                     raise
 
-                await asyncio.sleep(retry_delay)
+                try:
+                    await asyncio.sleep(retry_delay)
+                except asyncio.CancelledError:
+                    # This attempt went out and failed, and there will be no retry
+                    self.delivery_counters["failed"].increment()
+                    raise
                 continue
 
     def handle_message(
@@ -1857,6 +1885,18 @@ class ZigbeeDevice(BaseDevice):
             self._skip_configuration = should_skip_configuration
         else:
             self._skip_configuration = False
+
+    def _count_delivery(self, attempt: int) -> None:
+        """Count a request that reached the device on the given attempt."""
+        if attempt == 0:
+            self.delivery_counters["delivered"].increment()
+        else:
+            self.delivery_counters["delivered_after_retry"].increment()
+
+    def _add_delivery_counts(self, other: ZigbeeDevice) -> None:
+        """Add the delivery counts of another object for the same device to ours."""
+        for name, counter in other.delivery_counters.items():
+            self.delivery_counters[name].increment(counter.value)
 
     @property
     def relays(self) -> t.Relays | None:
