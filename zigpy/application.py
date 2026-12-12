@@ -872,10 +872,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         popped = self.devices.pop(device.ieee, None)
         self.device_stores.pop(device.ieee)
 
-        self._drop_group_memberships(device)
-
-        if popped is not None and popped is not device:
-            self._drop_group_memberships(popped)
+        self._drop_group_memberships(device.ieee)
 
         # Tear down the removed device's tasks and callbacks. The leave exchange itself
         # can re-schedule initialization of a not-yet-initialized device (its ZDO
@@ -888,25 +885,24 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         if popped is not None and popped is not device:
             popped.on_remove()
 
-    def _drop_group_memberships(self, device: BaseDevice) -> None:
-        """Remove the endpoints of a removed device from their groups.
+    def _drop_group_memberships(self, ieee: t.EUI64) -> None:
+        """Remove the endpoints of the device removed under `ieee` from their groups.
 
         The database drops a removed device's group memberships with its rows, so drop
         them from the groups as well. A stale member would otherwise stand in for the
         endpoint of a device added again under the same IEEE, whose own membership
         would then never be saved.
-        """
-        if not isinstance(device, ZigbeeDevice):
-            return
 
-        for ep in device.non_zdo_endpoints:
-            for group in list(ep.member_of.values()):
-                if group.get(ep.unique_id) is ep:
+        The members are found by IEEE rather than through one device object: the
+        endpoints in a group can belong to an object other than the one popped, like
+        the original device while a re-interview shadow is registered in its place.
+        No device is registered under `ieee` once the removed one is popped, so every
+        member under it belongs to the removed device.
+        """
+        for group in list(self.groups.values()):
+            for unique_id, ep in list(group.items()):
+                if unique_id[0] == ieee:
                     group.remove_member(ep)
-                else:
-                    # The endpoint of a device added again under the same IEEE has
-                    # taken its place in the group by now
-                    ep.member_of.pop(group.group_id, None)
 
     def deserialize(
         self,

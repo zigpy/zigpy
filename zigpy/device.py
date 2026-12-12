@@ -1059,12 +1059,6 @@ class ZigbeeDevice(BaseDevice):
                 # torn down by `_device_reinterviewed`, a no-op here) or removed while the
                 # shadow was registered in its place, in which case `remove()` only tore
                 # down the shadow
-                if self.store.closed:
-                    # Removed: `remove()` dropped the shadow's group memberships, but
-                    # the group members are this device's endpoints. A re-interview that
-                    # was cancelled leaves the store open and the memberships saved.
-                    self._application._drop_group_memberships(self)
-
                 self.on_remove()
 
     async def get_node_descriptor(self) -> zdo_t.NodeDescriptor:
