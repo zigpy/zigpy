@@ -503,6 +503,61 @@ async def test_groups(mock_request, tmp_path):
     await app5.shutdown()
 
 
+@patch.object(Device, "schedule_initialize", new=mock_dev_init(True))
+@patch("zigpy.zcl.Cluster.request", new_callable=AsyncMock)
+async def test_group_membership_of_device_added_again_after_removal(
+    mock_request, tmp_path
+):
+    """A device removed while still a group member is not left behind in the group."""
+
+    group_id = 0x1221
+    mock_request.return_value = [ZCLStatus.SUCCESS, group_id]
+
+    def join(app, ieee):
+        app.handle_join(99, ieee, 0)
+        dev = app.get_device(ieee)
+        ep = dev.add_endpoint(1)
+        ep.status = zigpy.endpoint.Status.ZDO_INIT
+        ep.profile_id = 260
+        ep.device_type = profiles.zha.DeviceType.ON_OFF_LIGHT
+        ep.add_input_cluster(4)
+        app.device_initialized(dev)
+        return dev
+
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+    ieee = make_ieee()
+
+    old_dev = join(app, ieee)
+    await old_dev.endpoints[1].add_to_group(group_id, "Group")
+    listener = MagicMock()
+    app.groups.add_listener(listener)
+
+    # Removed while still a member, e.g. it could not be told to leave the group
+    old_dev.zdo.leave = AsyncMock(return_value=[zdo_t.Status.SUCCESS])
+    await app.remove(ieee)
+    await _wait_for_removal(app, ieee)
+
+    assert (ieee, 1) not in app.groups[group_id]
+    assert not old_dev.endpoints[1].member_of
+    listener.group_member_removed.assert_called_once_with(
+        app.groups[group_id], old_dev.endpoints[1]
+    )
+
+    # The device joins again and is added to the group again
+    new_dev = join(app, ieee)
+    await new_dev.endpoints[1].add_to_group(group_id, "Group")
+    assert app.groups[group_id][(ieee, 1)] is new_dev.endpoints[1]
+    assert group_id in new_dev.endpoints[1].member_of
+    await app.shutdown()
+
+    # The membership was saved
+    app2 = await make_app_with_db(db)
+    assert (ieee, 1) in app2.groups[group_id]
+    assert group_id in app2.get_device(ieee).endpoints[1].member_of
+    await app2.shutdown()
+
+
 @pytest.mark.parametrize("dev_init", [True, False])
 async def test_attribute_update(tmp_path, dev_init):
     """Test attribute update for initialized and uninitialized devices."""
@@ -4059,13 +4114,16 @@ async def test_reinterview_device_removed_with_leave_pending(tmp_path, order):
 
     `remove()` keeps the shadow registered until the leave request completes, so a
     discovery that finishes first must not save the device to the database again, and
-    one that fails must not restore the old device.
+    one that fails must not restore the old device. The old device's endpoints, not
+    the shadow's, are the group members, and they leave their groups too.
     """
     db = tmp_path / "test.db"
     app = await make_app_with_db(db)
 
     ieee = t.EUI64.convert("aa:bb:cc:dd:11:22:33:44")
     dev = _add_reinterview_device(app, ieee, t.NWK(0x1234))
+    group = app.groups.add_group(0x1221, "Group")
+    group.add_member(dev.endpoints[1])
 
     discovery_started = asyncio.Event()
     finish_discovery = asyncio.Event()
@@ -4113,11 +4171,125 @@ async def test_reinterview_device_removed_with_leave_pending(tmp_path, order):
         assert call("device_reinterview_failure", dev) in app.listener_event.mock_calls
 
     assert ieee not in app.devices
+    assert (ieee, 1) not in group
+    assert not dev.endpoints[1].member_of
     await app.shutdown()
 
     # The removed device does not come back from the database
     app2 = await make_app_with_db(db)
     assert ieee not in app2.devices
+    await app2.shutdown()
+
+
+async def test_reinterview_cancelled_keeps_group_memberships(tmp_path):
+    """A cancelled re-interview is no removal: the device stays in its groups.
+
+    The shadow stays registered in the device's place then, so a later removal pops
+    the shadow, and the original device's endpoint still leaves its group.
+    """
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    ieee = t.EUI64.convert("aa:bb:cc:dd:11:22:33:44")
+    dev = _add_reinterview_device(app, ieee, t.NWK(0x1234))
+    group = app.groups.add_group(0x1221, "Group")
+    group.add_member(dev.endpoints[1])
+
+    discovery_started = asyncio.Event()
+
+    async def mock_discover(shadow):
+        discovery_started.set()
+        await asyncio.Event().wait()
+
+    with patch.object(Device, "_discover", mock_discover):
+        reinterview = asyncio.create_task(dev.reinterview())
+        await discovery_started.wait()
+
+        reinterview.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await reinterview
+
+    assert group[(ieee, 1)] is dev.endpoints[1]
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    assert (ieee, 1) in app2.groups[0x1221]
+    await app2.shutdown()
+
+    with (
+        patch.object(Device, "_discover", mock_discover),
+        patch("zigpy.zdo.ZDO.leave", AsyncMock()),
+    ):
+        app3 = await make_app_with_db(db)
+        group = app3.groups[0x1221]
+        dev = app3.get_device(ieee)
+
+        discovery_started.clear()
+        reinterview = asyncio.create_task(dev.reinterview())
+        await discovery_started.wait()
+        reinterview.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await reinterview
+
+        assert app3.devices[ieee] is not dev
+
+        await app3.remove(ieee)
+        await _wait_for_removal(app3, ieee)
+
+    assert (ieee, 1) not in group
+    assert not dev.endpoints[1].member_of
+    await app3.shutdown()
+
+
+async def test_reinterview_device_removed_and_added_again_before_discovery_ends(
+    tmp_path,
+):
+    """A device added again while a re-interview of its removed self still runs.
+
+    The removal pops the shadow, and the original device's endpoint must leave its
+    group right then: the device added again would find it in its place otherwise,
+    and its own membership would not be saved.
+    """
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    ieee = t.EUI64.convert("aa:bb:cc:dd:11:22:33:44")
+    dev = _add_reinterview_device(app, ieee, t.NWK(0x1234))
+    group = app.groups.add_group(0x1221, "Group")
+    group.add_member(dev.endpoints[1])
+
+    discovery_started = asyncio.Event()
+    finish_discovery = asyncio.Event()
+
+    async def mock_discover(shadow):
+        discovery_started.set()
+        await finish_discovery.wait()
+        _discover_like(shadow)
+
+    with (
+        patch.object(Device, "_discover", mock_discover),
+        patch("zigpy.zdo.ZDO.leave", AsyncMock()),
+    ):
+        reinterview = asyncio.create_task(dev.reinterview())
+        await discovery_started.wait()
+
+        await app.remove(ieee)
+        await _wait_for_removal(app, ieee)
+        assert (ieee, 1) not in group
+
+        new_dev = _add_reinterview_device(app, ieee, t.NWK(0x5678))
+        group.add_member(new_dev.endpoints[1])
+
+        finish_discovery.set()
+        await reinterview
+
+    assert group[(ieee, 1)] is new_dev.endpoints[1]
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    assert (ieee, 1) in app2.groups[0x1221]
     await app2.shutdown()
 
 
