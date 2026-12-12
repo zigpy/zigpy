@@ -901,7 +901,12 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
         for ep in device.non_zdo_endpoints:
             for group in list(ep.member_of.values()):
-                group.remove_member(ep)
+                if group.get(ep.unique_id) is ep:
+                    group.remove_member(ep)
+                else:
+                    # The endpoint of a device added again under the same IEEE has
+                    # taken its place in the group by now
+                    ep.member_of.pop(group.group_id, None)
 
     def deserialize(
         self,

@@ -4182,6 +4182,39 @@ async def test_reinterview_device_removed_with_leave_pending(tmp_path, order):
     await app2.shutdown()
 
 
+async def test_reinterview_cancelled_keeps_group_memberships(tmp_path):
+    """A cancelled re-interview is no removal: the device stays in its groups."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    ieee = t.EUI64.convert("aa:bb:cc:dd:11:22:33:44")
+    dev = _add_reinterview_device(app, ieee, t.NWK(0x1234))
+    group = app.groups.add_group(0x1221, "Group")
+    group.add_member(dev.endpoints[1])
+
+    discovery_started = asyncio.Event()
+
+    async def mock_discover(shadow):
+        discovery_started.set()
+        await asyncio.Event().wait()
+
+    with patch.object(Device, "_discover", mock_discover):
+        reinterview = asyncio.create_task(dev.reinterview())
+        await discovery_started.wait()
+
+        reinterview.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await reinterview
+
+    assert group[(ieee, 1)] is dev.endpoints[1]
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    assert (ieee, 1) in app2.groups[0x1221]
+    await app2.shutdown()
+
+
 async def test_reinterview_device_removed_during_db_delete(tmp_path):
     """A removal that starts while the old device is deleted from the DB wins.
 

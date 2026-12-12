@@ -2144,6 +2144,29 @@ async def test_device_reinterviewed_preserves_groups(app):
     assert not old_ep.member_of
 
 
+def test_drop_group_memberships_keeps_newer_member(app):
+    """A removed device's endpoint does not drop the endpoint that took its place."""
+    ieee = make_ieee()
+
+    old_ep = app.add_device(ieee=ieee, nwk=0x1234).add_endpoint(1)
+    group = app.groups.add_group(10, "Group 10")
+    group.add_member(old_ep, suppress_event=True)
+
+    # A device added again under the same IEEE took the place in the group
+    new_ep = zigpy.device.Device(app, ieee, 0x1234).add_endpoint(1)
+    group.pop(new_ep.unique_id)
+    group.add_member(new_ep, suppress_event=True)
+
+    listener = MagicMock()
+    app.groups.add_listener(listener)
+    app._drop_group_memberships(old_ep.device)
+
+    assert group[new_ep.unique_id] is new_ep
+    assert group.group_id in new_ep.member_of
+    assert not old_ep.member_of
+    assert listener.group_member_removed.call_count == 0
+
+
 async def test_device_reinterviewed_skips_group_removed_during_swap(app):
     """If a group is removed while `_remove_device` is awaiting, restoration skips it
     instead of raising and aborting the reinterview.
