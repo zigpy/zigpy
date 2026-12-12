@@ -536,8 +536,7 @@ async def test_group_membership_of_device_added_again_after_removal(
     # Removed while still a member, e.g. it could not be told to leave the group
     old_dev.zdo.leave = AsyncMock(return_value=[zdo_t.Status.SUCCESS])
     await app.remove(ieee)
-    while ieee in app.devices:
-        await asyncio.sleep(0)
+    await _wait_for_removal(app, ieee)
 
     assert (ieee, 1) not in app.groups[group_id]
     assert not old_dev.endpoints[1].member_of

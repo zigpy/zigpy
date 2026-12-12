@@ -897,7 +897,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         endpoints in a group can belong to an object other than the one popped, like
         the original device while a re-interview shadow is registered in its place.
         No device is registered under `ieee` once the removed one is popped, so every
-        member under it belongs to the removed device.
+        member under it belongs to a device object that is no longer registered.
         """
         for group in list(self.groups.values()):
             for unique_id, ep in list(group.items()):
