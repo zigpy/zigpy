@@ -1058,7 +1058,9 @@ class ZigbeeDevice(BaseDevice):
                 # This device object is no longer registered: it was swapped out (already
                 # torn down by `_device_reinterviewed`, a no-op here) or removed while the
                 # shadow was registered in its place, in which case `remove()` only tore
-                # down the shadow
+                # down the shadow and dropped the shadow's group memberships, while the
+                # group members are this device's endpoints
+                self._application._drop_group_memberships(self)
                 self.on_remove()
 
     async def get_node_descriptor(self) -> zdo_t.NodeDescriptor:

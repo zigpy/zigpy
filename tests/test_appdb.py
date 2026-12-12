@@ -4115,13 +4115,16 @@ async def test_reinterview_device_removed_with_leave_pending(tmp_path, order):
 
     `remove()` keeps the shadow registered until the leave request completes, so a
     discovery that finishes first must not save the device to the database again, and
-    one that fails must not restore the old device.
+    one that fails must not restore the old device. The old device's endpoints, not
+    the shadow's, are the group members, and they leave their groups too.
     """
     db = tmp_path / "test.db"
     app = await make_app_with_db(db)
 
     ieee = t.EUI64.convert("aa:bb:cc:dd:11:22:33:44")
     dev = _add_reinterview_device(app, ieee, t.NWK(0x1234))
+    group = app.groups.add_group(0x1221, "Group")
+    group.add_member(dev.endpoints[1])
 
     discovery_started = asyncio.Event()
     finish_discovery = asyncio.Event()
@@ -4169,6 +4172,8 @@ async def test_reinterview_device_removed_with_leave_pending(tmp_path, order):
         assert call("device_reinterview_failure", dev) in app.listener_event.mock_calls
 
     assert ieee not in app.devices
+    assert (ieee, 1) not in group
+    assert not dev.endpoints[1].member_of
     await app.shutdown()
 
     # The removed device does not come back from the database

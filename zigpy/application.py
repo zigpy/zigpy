@@ -872,17 +872,10 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         popped = self.devices.pop(device.ieee, None)
         self.device_stores.pop(device.ieee)
 
-        # The database drops a removed device's group memberships with its rows, so
-        # drop them from the groups as well. A stale member would otherwise stand in
-        # for the endpoint of a device added again under the same IEEE, whose own
-        # membership would then never be saved.
-        for removed in (device, popped):
-            if not isinstance(removed, ZigbeeDevice):
-                continue
+        self._drop_group_memberships(device)
 
-            for ep in removed.non_zdo_endpoints:
-                for group in list(ep.member_of.values()):
-                    group.remove_member(ep)
+        if popped is not None and popped is not device:
+            self._drop_group_memberships(popped)
 
         # Tear down the removed device's tasks and callbacks. The leave exchange itself
         # can re-schedule initialization of a not-yet-initialized device (its ZDO
@@ -894,6 +887,21 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         # leave request was in flight (e.g. a re-interview shadow): tear it down too
         if popped is not None and popped is not device:
             popped.on_remove()
+
+    def _drop_group_memberships(self, device: BaseDevice) -> None:
+        """Remove the endpoints of a removed device from their groups.
+
+        The database drops a removed device's group memberships with its rows, so drop
+        them from the groups as well. A stale member would otherwise stand in for the
+        endpoint of a device added again under the same IEEE, whose own membership
+        would then never be saved.
+        """
+        if not isinstance(device, ZigbeeDevice):
+            return
+
+        for ep in device.non_zdo_endpoints:
+            for group in list(ep.member_of.values()):
+                group.remove_member(ep)
 
     def deserialize(
         self,
