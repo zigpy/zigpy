@@ -1423,9 +1423,10 @@ class ZigbeeDevice(BaseDevice):
                             await send_request(attempt=attempt)
                         except Exception as exc:  # noqa: BLE001
                             # The radio can report a delivery failure (e.g. a missing
-                            # MAC ACK) for a frame that was delivered after all. A
-                            # reply that already arrived proves delivery, so use it
-                            # instead of retrying.
+                            # MAC ACK), or the radio library can give up waiting for
+                            # the delivery status, for a frame that was delivered after
+                            # all. A reply that already arrived proves delivery, so use
+                            # it instead of retrying.
                             if not future.done() or future.cancelled():
                                 raise
 

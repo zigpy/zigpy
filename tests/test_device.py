@@ -2793,7 +2793,17 @@ def _basic_default_response_packet(dev, tsn: int) -> t.ZigbeePacket:
     )
 
 
-async def test_request_reply_kept_on_late_delivery_error(app) -> None:
+@pytest.mark.parametrize(
+    "send_error",
+    [
+        zigpy.exceptions.DeliveryError("Failed to send request: MAC_NO_ACK"),
+        # The radio library gave up waiting for the delivery status
+        TimeoutError(),
+    ],
+)
+async def test_request_reply_kept_on_late_delivery_error(
+    app, send_error: Exception
+) -> None:
     """A reply received before the radio reports a delivery failure completes the request."""
     tsn = 0x12
 
@@ -2807,7 +2817,7 @@ async def test_request_reply_kept_on_late_delivery_error(app) -> None:
     def send_packet(*args, **kwargs) -> None:
         # The device answers, and only then does the radio report a failed delivery
         dev.packet_received(_basic_default_response_packet(dev, tsn))
-        raise zigpy.exceptions.DeliveryError("Failed to send request: MAC_NO_ACK")
+        raise send_error
 
     app.send_packet.side_effect = send_packet
     dev.get_sequence = MagicMock(return_value=tsn)
@@ -2819,6 +2829,37 @@ async def test_request_reply_kept_on_late_delivery_error(app) -> None:
     )
 
     # No retry is necessary, the reply proves the frame was delivered
+    assert len(app.send_packet.mock_calls) == 1
+    assert not dev._requests
+
+
+async def test_request_unparsable_reply_on_late_delivery_error(app) -> None:
+    """A reply that fails to parse raises `ParsingError` even after a delivery error."""
+    tsn = 0x12
+
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    ep = dev.add_endpoint(1)
+    ep.status = endpoint.Status.ZDO_INIT
+    ep.add_input_cluster(Basic.cluster_id)
+
+    def send_packet(*args, **kwargs) -> None:
+        # Default Response with a truncated payload
+        dev.packet_received(
+            _basic_default_response_packet(dev, tsn).replace(
+                data=t.SerializableBytes(b"\x18\x12\x0b\x00")
+            )
+        )
+        raise zigpy.exceptions.DeliveryError("Failed to send request: MAC_NO_ACK")
+
+    app.send_packet.side_effect = send_packet
+    dev.get_sequence = MagicMock(return_value=tsn)
+
+    with pytest.raises(zigpy.exceptions.ParsingError):
+        await dev.endpoints[1].basic.reset_fact_default(retry_delay=0)
+
+    # The reply arrived, so the request is not retried
     assert len(app.send_packet.mock_calls) == 1
     assert not dev._requests
 
