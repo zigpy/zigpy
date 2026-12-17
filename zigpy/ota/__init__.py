@@ -357,7 +357,8 @@ class OTA:
         Called periodically from the broadcast loop and by consumers (e.g. ZHA)
         for user-initiated "check for updates" after invalidate_provider_caches().
         """
-        for device in self._application.devices.values():
+        # Iterate over a copy: devices can join or be removed while a check awaits
+        for device in list(self._application.devices.values()):
             if not isinstance(device, zigpy.device.ZigbeeDevice):
                 continue
 

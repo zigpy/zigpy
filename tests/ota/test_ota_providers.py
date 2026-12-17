@@ -53,7 +53,9 @@ class SelfContainedOtaImageMetadata(providers.BaseOtaImageMetadata):
 def _test_z2m_index_entry(obj: dict, meta: providers.BaseOtaImageMetadata) -> bool:
     assert meta.checksum == "sha512:" + obj.pop("sha512")
     assert meta.image_type == obj.pop("imageType")
-    assert meta.file_size == obj.pop("fileSize")
+    # `fileSize` is the total image size from the OTA header, so it is not used
+    assert meta.file_size is None
+    obj.pop("fileSize")
     assert meta.file_version == obj.pop("fileVersion")
     assert meta.manufacturer_id == obj.pop("manufacturerCode")
     assert meta.min_current_file_version == obj.pop("minFileVersion", None)
@@ -110,6 +112,43 @@ async def test_local_z2m_provider():
         obj.pop("originalUrl", None)
 
         assert not obj
+
+
+async def test_z2m_provider_wrapped_image(
+    tmp_path: pathlib.Path, image_with_metadata: OtaImageWithMetadata
+) -> None:
+    """The index's `fileSize` is the wrapped image's size, not the file's size."""
+    assert image_with_metadata.firmware is not None
+    image_data = image_with_metadata.firmware.serialize()
+
+    # IKEA signed container: header, the OTA image, then a trailer
+    container = bytearray(100)
+    container[0:4] = b"NGIS"
+    container[16:20] = len(container).to_bytes(4, "little")
+    container[20:24] = len(image_data).to_bytes(4, "little")
+    file_data = bytes(container) + image_data + b"F" * 512
+
+    (tmp_path / "image.ota.signed").write_bytes(file_data)
+    index = [
+        {
+            "fileName": "image.ota.signed",
+            "fileVersion": image_with_metadata.firmware.header.file_version,
+            "fileSize": len(image_data),
+            "url": "https://example.com/image.ota.signed",
+            "path": "image.ota.signed",
+            "imageType": image_with_metadata.firmware.header.image_type,
+            "manufacturerCode": image_with_metadata.firmware.header.manufacturer_id,
+            "sha512": hashlib.sha512(file_data).hexdigest(),
+            "otaHeaderString": "",
+        }
+    ]
+    (tmp_path / "index.json").write_text(json.dumps(index))
+
+    provider = providers.LocalZ2MProvider(tmp_path / "index.json")
+    [meta] = await provider.load_index()
+
+    assert await meta.fetch() == image_with_metadata.firmware
+    assert meta.file_size is None
 
 
 async def test_remote_z2m_provider():
