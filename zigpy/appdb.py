@@ -1515,7 +1515,9 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
 
         try:
             yield
-        except Exception:  # noqa: BLE001
+        except BaseException:
+            # Also when cancelled: `shutdown()` would otherwise commit the open
+            # transaction, half a migration included
             await self.execute("ROLLBACK")
             raise
         else:
