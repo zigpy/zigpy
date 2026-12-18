@@ -210,7 +210,8 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
 
         try:
             await listener.initialize_tables()
-        except Exception:  # noqa: BLE001
+        except BaseException:
+            # Also when cancelled, or the connection's worker thread keeps running
             await listener.shutdown()
             raise
 

@@ -12,6 +12,7 @@ import pytest
 
 from tests.async_mock import AsyncMock, MagicMock, call, patch
 from tests.conftest import (
+    App,
     make_app,
     make_ieee,
     make_node_desc,
@@ -4754,3 +4755,113 @@ async def test_attribute_row_not_offered_if_defined_under_other_code(
     await app2.shutdown()
 
     assert _read_attr_row(db, Basic.cluster_id, 0x7777) == (5, None)
+
+
+def _new_app_config(db: pathlib.Path) -> dict:
+    return {
+        conf.CONF_DATABASE: str(db),
+        conf.CONF_DEVICE: {conf.CONF_DEVICE_PATH: "/dev/null"},
+        conf.CONF_OTA: {conf.CONF_OTA_ENABLED: False},
+    }
+
+
+async def test_new_closes_database_when_loading_fails(tmp_path):
+    """`new()` must close the database when loading it fails."""
+    listeners = []
+
+    async def failing_load(self):
+        listeners.append(self)
+        raise RuntimeError("boom")
+
+    with (
+        patch.object(zigpy.appdb.PersistingListener, "load", failing_load),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        await App.new(_new_app_config(tmp_path / "test.db"), start_radio=False)
+
+    (listener,) = listeners
+    assert not listener.running
+    assert not listener._db._thread.is_alive()
+
+
+async def test_new_closes_database_when_startup_fails(tmp_path):
+    """`new()` must close the database when starting the radio fails."""
+    listeners = []
+    original_load = zigpy.appdb.PersistingListener.load
+
+    async def tracking_load(self):
+        listeners.append(self)
+        await original_load(self)
+
+    with (
+        patch.object(zigpy.appdb.PersistingListener, "load", tracking_load),
+        patch.object(App, "connect", side_effect=RuntimeError("boom")),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        await App.new(_new_app_config(tmp_path / "test.db"), start_radio=True)
+
+    (listener,) = listeners
+    assert not listener.running
+    assert not listener._db._thread.is_alive()
+
+
+async def test_new_shuts_down_when_cancelled_during_startup(tmp_path):
+    """A cancelled `new()` must disconnect from the radio and close the database."""
+    listeners = []
+    original_load = zigpy.appdb.PersistingListener.load
+    connected = asyncio.Event()
+
+    async def tracking_load(self):
+        listeners.append(self)
+        await original_load(self)
+
+    async def hanging_initialize(self, *, auto_form=False):
+        connected.set()
+        await asyncio.Event().wait()
+
+    with (
+        patch.object(zigpy.appdb.PersistingListener, "load", tracking_load),
+        patch.object(App, "initialize", hanging_initialize),
+        patch.object(App, "disconnect", new_callable=AsyncMock) as disconnect,
+    ):
+        task = asyncio.create_task(
+            App.new(_new_app_config(tmp_path / "test.db"), start_radio=True)
+        )
+        await connected.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    disconnect.assert_awaited_once_with()
+    (listener,) = listeners
+    assert not listener.running
+    assert not listener._db._thread.is_alive()
+
+
+async def test_new_listener_closes_database_when_cancelled(tmp_path):
+    """A cancelled `PersistingListener.new()` must close its connection."""
+    listeners = []
+    initializing = asyncio.Event()
+
+    async def hanging_initialize_tables(self):
+        listeners.append(self)
+        initializing.set()
+        await asyncio.Event().wait()
+
+    with patch.object(
+        zigpy.appdb.PersistingListener,
+        "initialize_tables",
+        hanging_initialize_tables,
+    ):
+        task = asyncio.create_task(
+            zigpy.appdb.PersistingListener.new(str(tmp_path / "test.db"), make_app({}))
+        )
+        await initializing.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    (listener,) = listeners
+    assert not listener._db._thread.is_alive()
