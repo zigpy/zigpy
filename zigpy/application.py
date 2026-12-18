@@ -385,7 +385,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
             if start_radio:
                 await app.startup(auto_form=auto_form)
-        except BaseException:
+        except (Exception, asyncio.CancelledError):
             # The caller never gets `app`, so it can't shut it down: close the database
             # here, or its worker thread keeps running. On cancellation, `startup()`
             # hasn't disconnected from the radio either

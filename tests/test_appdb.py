@@ -4865,3 +4865,35 @@ async def test_new_listener_closes_database_when_cancelled(tmp_path):
 
     (listener,) = listeners
     assert not listener._db._thread.is_alive()
+
+
+async def test_new_listener_cancelled_shutdown_failure(tmp_path, caplog):
+    """A failing cleanup must not replace the cancellation of `PersistingListener.new()`."""
+    initializing = asyncio.Event()
+
+    async def hanging_initialize_tables(self):
+        initializing.set()
+        await asyncio.Event().wait()
+
+    with (
+        patch.object(
+            zigpy.appdb.PersistingListener,
+            "initialize_tables",
+            hanging_initialize_tables,
+        ),
+        patch.object(
+            zigpy.appdb.PersistingListener,
+            "shutdown",
+            side_effect=sqlite3.OperationalError("database table is locked"),
+        ),
+    ):
+        task = asyncio.create_task(
+            zigpy.appdb.PersistingListener.new(str(tmp_path / "test.db"), make_app({}))
+        )
+        await initializing.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert "Failed to shut down the database after a failed start" in caplog.text
