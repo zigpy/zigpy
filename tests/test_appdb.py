@@ -4869,11 +4869,19 @@ async def test_new_listener_closes_database_when_cancelled(tmp_path):
 
 async def test_new_listener_cancelled_shutdown_failure(tmp_path, caplog):
     """A failing cleanup must not replace the cancellation of `PersistingListener.new()`."""
+    listeners = []
     initializing = asyncio.Event()
+    original_shutdown = zigpy.appdb.PersistingListener.shutdown
 
     async def hanging_initialize_tables(self):
+        listeners.append(self)
         initializing.set()
         await asyncio.Event().wait()
+
+    async def failing_shutdown(self):
+        # Close the connection, so the test leaves no worker thread behind
+        await original_shutdown(self)
+        raise sqlite3.OperationalError("database table is locked")
 
     with (
         patch.object(
@@ -4881,11 +4889,7 @@ async def test_new_listener_cancelled_shutdown_failure(tmp_path, caplog):
             "initialize_tables",
             hanging_initialize_tables,
         ),
-        patch.object(
-            zigpy.appdb.PersistingListener,
-            "shutdown",
-            side_effect=sqlite3.OperationalError("database table is locked"),
-        ),
+        patch.object(zigpy.appdb.PersistingListener, "shutdown", failing_shutdown),
     ):
         task = asyncio.create_task(
             zigpy.appdb.PersistingListener.new(str(tmp_path / "test.db"), make_app({}))
@@ -4897,3 +4901,36 @@ async def test_new_listener_cancelled_shutdown_failure(tmp_path, caplog):
             await task
 
     assert "Failed to shut down the database after a failed start" in caplog.text
+    (listener,) = listeners
+    assert not listener._db._thread.is_alive()
+
+
+async def test_new_shutdown_failure(tmp_path, caplog):
+    """A failing shutdown must not replace the error that made `new()` fail."""
+    listeners = []
+    original_load = zigpy.appdb.PersistingListener.load
+    original_shutdown = App.shutdown
+
+    async def tracking_load(self):
+        listeners.append(self)
+        await original_load(self)
+
+    async def failing_shutdown(self, *, db=True):
+        # Close the database, so the test leaves no worker thread behind
+        await original_shutdown(self, db=db)
+
+        # `startup()` itself shuts down with `db=False` when connecting fails
+        if db:
+            raise RuntimeError("shutdown failed")
+
+    with (
+        patch.object(zigpy.appdb.PersistingListener, "load", tracking_load),
+        patch.object(App, "connect", side_effect=RuntimeError("boom")),
+        patch.object(App, "shutdown", failing_shutdown),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        await App.new(_new_app_config(tmp_path / "test.db"), start_radio=True)
+
+    assert "Failed to shut down after a failed start" in caplog.text
+    (listener,) = listeners
+    assert not listener._db._thread.is_alive()
