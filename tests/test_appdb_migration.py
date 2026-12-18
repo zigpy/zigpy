@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 from datetime import UTC, datetime
 import logging
@@ -9,10 +10,11 @@ from aiosqlite.context import contextmanager
 import pytest
 
 from tests.async_mock import AsyncMock, MagicMock, patch
-from tests.conftest import make_node_desc
+from tests.conftest import App, make_node_desc
 from tests.test_appdb import make_app_with_db
 import zigpy.appdb
 import zigpy.appdb_schemas
+import zigpy.config as conf
 from zigpy.device import GreenPowerDevice
 import zigpy.endpoint
 from zigpy.profiles import zha as zha_profile
@@ -317,6 +319,41 @@ async def test_migration_failure(fail_on_sql, fail_on_count, test_db):
 
     after = dump_db(test_db_bad_attrs)
     assert before == after
+
+
+async def test_migration_cancelled(test_db):
+    """A migration cancelled by a cancelled `new()` must leave the database untouched."""
+    test_db_v5 = test_db("simple_v5.sql")
+    before = dump_db(test_db_v5)
+    assert before[0] == 5
+
+    listeners = []
+    migrating = asyncio.Event()
+
+    async def hanging_migration(self):
+        listeners.append(self)
+        migrating.set()
+        await asyncio.Event().wait()
+
+    config = {
+        conf.CONF_DATABASE: test_db_v5,
+        conf.CONF_DEVICE: {conf.CONF_DEVICE_PATH: "/dev/null"},
+        conf.CONF_OTA: {conf.CONF_OTA_ENABLED: False},
+    }
+
+    with patch.object(
+        zigpy.appdb.PersistingListener, "_migrate_to_v9", hanging_migration
+    ):
+        task = asyncio.create_task(App.new(config, start_radio=False))
+        await migrating.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    (listener,) = listeners
+    assert not listener._db._thread.is_alive()
+    assert dump_db(test_db_v5) == before
 
 
 async def test_migration_failure_version_mismatch(test_db):

@@ -210,8 +210,16 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
 
         try:
             await listener.initialize_tables()
-        except Exception:  # noqa: BLE001
-            await listener.shutdown()
+        except (Exception, asyncio.CancelledError):
+            # Also when cancelled, or the connection's worker thread keeps running
+            try:
+                await listener.shutdown()
+            except Exception:  # noqa: BLE001
+                LOGGER.warning(
+                    "Failed to shut down the database after a failed start",
+                    exc_info=True,
+                )
+
             raise
 
         listener.running = True
@@ -1514,7 +1522,9 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
 
         try:
             yield
-        except Exception:  # noqa: BLE001
+        except (Exception, asyncio.CancelledError):
+            # Also when cancelled: `shutdown()` would otherwise commit the open
+            # transaction, half a migration included
             await self.execute("ROLLBACK")
             raise
         else:
