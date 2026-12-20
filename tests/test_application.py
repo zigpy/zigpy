@@ -1246,6 +1246,35 @@ async def test_packet_received_new_device_zdo_announce(app, device, zdo_packet):
 
 
 @patch("zigpy.device.Device.initialize", AsyncMock())
+async def test_packet_received_zdo_trailing_data_no_coordinator(
+    app, device, zdo_packet
+):
+    # The app has no coordinator device yet, so `_maybe_parse_zdo` parses with
+    # a device-less `ZDO(None)`. Trailing bytes (e.g. Zigbee R23 TLVs) make
+    # `deserialize` log a warning, which must not raise on the missing device.
+    app.handle_join = MagicMock(wraps=app.handle_join)
+
+    zdo_data = zigpy.zdo.ZDO(None)._serialize(
+        zdo_t.ZDOCmd.Device_annce,
+        *{
+            "NWKAddr": device.nwk,
+            "IEEEAddr": device.ieee,
+            "Capability": 0x00,
+        }.values(),
+    )
+
+    zdo_packet.cluster_id = zdo_t.ZDOCmd.Device_annce
+    zdo_packet.data = t.SerializableBytes(
+        t.uint8_t(zdo_packet.tsn).serialize() + zdo_data + b"\xaa\xbb"
+    )
+    app.packet_received(zdo_packet)
+
+    app.handle_join.assert_called_once_with(
+        nwk=device.nwk, ieee=device.ieee, parent_nwk=None
+    )
+
+
+@patch("zigpy.device.Device.initialize", AsyncMock())
 async def test_packet_received_new_device_discovery(app, device, zdo_packet):
     app.handle_join = MagicMock(wraps=app.handle_join)
 
