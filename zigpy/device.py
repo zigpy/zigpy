@@ -823,6 +823,7 @@ class ZigbeeDevice(BaseDevice):
 
         # Retained for backwards compatibility, will be removed in a future release
         self.status = Status.NEW
+        self._initialization_failed = False
 
         self._on_remove_callbacks.append(
             self._application.register_callback_listener(
@@ -896,7 +897,12 @@ class ZigbeeDevice(BaseDevice):
 
     @property
     def is_initialized(self) -> bool:
-        return self.node_desc is not None and self.all_endpoints_init
+        # Model and OTA reads can fail after every endpoint is initialized.
+        return (
+            not self._initialization_failed
+            and self.node_desc is not None
+            and self.all_endpoints_init
+        )
 
     @property
     def reply_retries(self) -> int | None:
@@ -1082,15 +1088,18 @@ class ZigbeeDevice(BaseDevice):
             async with self._application.request_priority(t.PacketPriority.CRITICAL):
                 await self._initialize()
         except (TimeoutError, zigpy.exceptions.ZigbeeException):
-            self.application.listener_event("device_init_failure", self)
+            pass
         except Exception:  # noqa: BLE001
             LOGGER.warning(
                 "Device %r failed to initialize due to unexpected error",
                 self,
                 exc_info=True,
             )
+        else:
+            return
 
-            self.application.listener_event("device_init_failure", self)
+        self._initialization_failed = True
+        self.application.listener_event("device_init_failure", self)
 
     def find_cluster(
         self, cluster_id: int, cluster_type: ClusterType = ClusterType.Server
@@ -1232,8 +1241,9 @@ class ZigbeeDevice(BaseDevice):
             )
 
             if not initiated_fast_polling:
-                # Begin fast polling if we are re-initializing
-                await self.begin_fast_polling()
+                # A failed fast-poll request must not block the interview retry.
+                with contextlib.suppress(TimeoutError, DeliveryError):
+                    await self.begin_fast_polling()
         else:
             self.info("Initializing endpoints %s", self.non_zdo_endpoints)
 
@@ -1249,11 +1259,8 @@ class ZigbeeDevice(BaseDevice):
                 if not initiated_fast_polling:
                     # Ask the device to enter fast polling mode as soon as we are
                     # aware of a PollControl cluster
-                    try:
+                    with contextlib.suppress(TimeoutError, DeliveryError):
                         await self.begin_fast_polling()
-                    except (TimeoutError, DeliveryError):
-                        pass
-                    else:
                         initiated_fast_polling = True
 
         # Query model info
@@ -1305,6 +1312,7 @@ class ZigbeeDevice(BaseDevice):
         await self._discover()
 
         # Signal to the application that the device is ready
+        self._initialization_failed = False
         self._application.device_initialized(self)
 
     def add_endpoint(self, endpoint_id) -> zigpy.endpoint.Endpoint:
