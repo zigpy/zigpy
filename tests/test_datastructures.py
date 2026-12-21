@@ -386,12 +386,23 @@ async def test_reschedulable_timeout_reschedule():
     callback = Mock()
     timeout = datastructures.ReschedulableTimeout(callback)
 
-    timeout.reschedule(0.1)
-    timeout.reschedule(0.2)
-    await asyncio.sleep(0.19)
-    assert len(callback.mock_calls) == 0
-    await asyncio.sleep(0.02)
-    assert len(callback.mock_calls) == 1
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    with patch.object(loop, "time", return_value=now) as clock:
+        timeout.reschedule(1)
+        timeout.reschedule(2)
+
+        # Check the original deadline and just before the rescheduled deadline.
+        for elapsed in (1, 1.98):
+            clock.return_value = now + elapsed
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            callback.assert_not_called()
+
+        clock.return_value = now + 2
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        callback.assert_called_once_with()
 
 
 async def test_reschedulable_timeout_cancel():
