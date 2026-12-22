@@ -434,6 +434,30 @@ async def test_device_annce_unsupported(app, manager, caplog):
     assert sent_command(pairing, PairingSchema).options.add_sink
 
 
+@pytest.mark.parametrize("exc", [DeliveryError("Failed to enqueue"), TimeoutError()])
+@pytest.mark.parametrize("alias_supported", [True, False])
+async def test_device_annce_failure(app, manager, caplog, exc, alias_supported):
+    """A new GPD is still paired with the proxies when its announcement fails."""
+
+    async def send_packet(packet: t.ZigbeePacket) -> None:
+        if packet.alias_src is not None and not alias_supported:
+            raise NotImplementedError
+
+        if packet.cluster_id == zdo_types.ZDOCmd.Device_annce:
+            raise exc
+
+    await manager.permit_join(time_s=60)
+    app.send_packet = AsyncMock(side_effect=send_packet)
+    await commission(app, 0xAABBCCDD, UNPROTECTED_COMMISSIONING)
+
+    assert synthetic_ieee(0xAABBCCDD) in app.devices
+    assert "Failed to announce" in caplog.text
+
+    packets = [c.args[0] for c in app.send_packet.mock_calls]
+    assert packets[0].cluster_id == zdo_types.ZDOCmd.Device_annce
+    assert sent_command(packets[-1], PairingSchema).options.add_sink
+
+
 async def test_recommissioning_replaces_device(app, manager):
     """Re-commissioning swaps the device object, announced like a re-interview."""
     await manager.permit_join(time_s=60)
