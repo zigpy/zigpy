@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from zigpy.application import ControllerApplication
 
 
-MIN_SQLITE_VERSION = (3, 24, 0)
+MIN_SQLITE_VERSION = (3, 31, 0)
 
 if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
     raise RuntimeError(
@@ -803,7 +803,7 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
                 AND cluster_type = :cluster_type
                 AND cluster_id = :cluster_id
                 AND attr_id = :attr_id
-                AND manufacturer_code IS NOT DISTINCT FROM :manufacturer_code
+                AND manufacturer_code IS :manufacturer_code
             """
 
         await self.execute(
