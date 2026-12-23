@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Final, Self
 
+from zigpy.exceptions import ZigbeeException
 from zigpy.time import TimeSnapshot
 import zigpy.types as t
 from zigpy.zcl import Cluster, OtaQueryCacheUpdatedEvent, foundation
@@ -2765,9 +2766,13 @@ class Ota(Cluster):
         )
 
         # Always send no image available response so that the device stops asking
-        await self.query_next_image_response(
-            foundation.Status.NO_IMAGE_AVAILABLE, tsn=hdr.tsn
-        )
+        try:
+            await self.query_next_image_response(
+                foundation.Status.NO_IMAGE_AVAILABLE, tsn=hdr.tsn
+            )
+        except (TimeoutError, ZigbeeException):
+            # The query was still received, so the image check below can use it
+            self.debug("Failed to respond to the OTA image query", exc_info=True)
 
         await self.endpoint.device.application.ota.check_cluster_for_ota(self)
 

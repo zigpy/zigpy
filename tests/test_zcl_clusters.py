@@ -12,6 +12,7 @@ import pytest
 
 from zigpy import device, types, zcl
 import zigpy.endpoint
+from zigpy.exceptions import DeliveryError
 from zigpy.ota import OTA, OtaImagesResult
 from zigpy.time import TimeSnapshot, utc_periods
 from zigpy.zcl import OtaImageAvailableEvent, OtaQueryCacheUpdatedEvent, foundation
@@ -849,6 +850,39 @@ async def test_ota_handle_query_next_image(ota_cluster):
         upgrades=(img,), downgrades=()
     )
     assert image_events[0].query_cmd is cmd
+
+
+@pytest.mark.parametrize("exc", [DeliveryError("Message send failure"), TimeoutError()])
+async def test_ota_query_next_image_response_failure(ota_cluster, exc):
+    """Test that an undeliverable response does not skip the image check."""
+    dev = ota_cluster.endpoint.device
+    dev.ota_in_progress = False
+
+    image_events = []
+    ota_cluster.on_event(OtaImageAvailableEvent.event_type, image_events.append)
+
+    images = OtaImagesResult(upgrades=(MagicMock(),), downgrades=())
+    ota = dev.application.ota
+    ota.check_cluster_for_ota = lambda c: OTA.check_cluster_for_ota(ota, c)
+    ota.get_ota_images = AsyncMock(return_value=images)
+
+    query = Ota.QueryNextImageCommand(
+        field_control=Ota.QueryNextImageCommand.FieldControl(0),
+        manufacturer_code=0x1234,
+        image_type=0x5678,
+        current_file_version=0x00000001,
+    )
+    hdr = zcl.foundation.ZCLHeader.cluster(
+        tsn=0x12, command_id=Ota.ServerCommandDefs.query_next_image.id
+    )
+
+    ota_cluster.reply.side_effect = exc
+    ota_cluster.handle_cluster_request(hdr, query)
+    await asyncio.sleep(0)
+
+    assert ota_cluster.reply.call_count == 1
+    assert [e.images_result for e in image_events] == [images]
+    assert image_events[0].query_cmd == query
 
 
 async def test_ota_handle_image_block_req(ota_cluster):
