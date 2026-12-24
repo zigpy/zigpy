@@ -5,7 +5,7 @@ from asyncio import timeout as asyncio_timeout
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import enum
 import itertools
@@ -1607,6 +1607,42 @@ class ZigbeeDevice(BaseDevice):
 
         return cmd
 
+    def _correct_reply_direction(
+        self,
+        rsp_key: ResponseKey,
+        hdr: zdo_t.ZDOHeader | foundation.ZCLHeader,
+        zcl_cluster: Cluster | None,
+    ) -> ResponseKey:
+        """Correct the direction of a response key if a reply has the wrong one."""
+        if zcl_cluster is None or rsp_key in self._requests:
+            return rsp_key
+
+        assert isinstance(hdr, foundation.ZCLHeader)
+
+        # The direction is part of what identifies a cluster command, so only general
+        # commands can be corrected
+        if not hdr.frame_control.is_general:
+            return rsp_key
+
+        # A request or a report from the device is never a reply
+        command = foundation.GENERAL_COMMANDS.get(
+            foundation.GeneralCommand(hdr.command_id)
+        )
+        if (
+            command is None
+            or command.direction != foundation.Direction.Server_to_Client
+        ):
+            return rsp_key
+
+        return replace(
+            rsp_key,
+            direction=(
+                foundation.Direction.Client_to_Server
+                if zcl_cluster.is_client
+                else foundation.Direction.Server_to_Client
+            ),
+        )
+
     def _maybe_match_response(
         self, rsp_key: ResponseKey, cmd: typing.Any | None, error: Exception | None
     ) -> bool:
@@ -1675,7 +1711,10 @@ class ZigbeeDevice(BaseDevice):
         else:
             error = None
 
-        # Handle response matching for pending requests
+        # Handle response matching for pending requests. Some devices reply with the wrong
+        # direction, `_find_zcl_cluster` has already found the correct cluster for them.
+        rsp_key = self._correct_reply_direction(rsp_key, hdr, zcl_cluster)
+
         if self._maybe_match_response(rsp_key, cmd, error):
             return
 
