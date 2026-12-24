@@ -1870,6 +1870,10 @@ class ZigbeeDevice(BaseDevice):
         elif not isinstance(relays, t.Relays):
             relays = t.Relays(relays)
 
+        # Most route records repeat the known route
+        if relays == self._relays:
+            return
+
         self._relays = relays
         self.listener_event("device_relays_updated", relays)
 
