@@ -1642,6 +1642,7 @@ async def test_move_network_to_new_channel():
         for packet in broadcasts:
             assert packet.dst.addr_mode == t.AddrMode.Broadcast
             assert packet.dst.address == t.BroadcastAddress.ALL_DEVICES
+            assert packet.profile_id == 0x0000
             assert packet.cluster_id == zdo_t.ZDOCmd.Mgmt_NWK_Update_req
 
             _, [nwk_update] = app._device.zdo.deserialize(
