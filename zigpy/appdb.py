@@ -1158,6 +1158,9 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
             if new_device is not device:
                 quirked.add(device.ieee)
 
+                # The bare device is discarded, but its callbacks would keep it alive
+                device.on_remove()
+
         # Clear the attribute cache to ensure the quirked state is correct
         for device in self._application.devices.values():
             for ep in device.non_zdo_endpoints:
