@@ -139,8 +139,9 @@ async def test_scan_failures(
     with patch_device_tables(dev, neighbors=neighbors, routes=routes):
         await topology.scan()
 
-        assert len(dev.zdo.Mgmt_Lqi_req.mock_calls) == 1 if not neighbors else 3
-        assert len(dev.zdo.Mgmt_Rtg_req.mock_calls) == 1 if not routes else 3
+        # A failed request is not repeated by the scan
+        assert len(dev.zdo.Mgmt_Lqi_req.mock_calls) == 1
+        assert len(dev.zdo.Mgmt_Rtg_req.mock_calls) == 1
 
     assert not topology.neighbors[dev.ieee]
     assert not topology.routes[dev.ieee]
@@ -233,6 +234,26 @@ async def test_scan_explicit_device(topology, make_initialized_device) -> None:
             assert len(dev1.zdo.Mgmt_Rtg_req.mock_calls) == 0
             assert len(dev2.zdo.Mgmt_Lqi_req.mock_calls) == 1
             assert len(dev2.zdo.Mgmt_Rtg_req.mock_calls) == 1
+
+
+async def test_scan_ignores_invalid_entries(topology, make_initialized_device) -> None:
+    dev = make_initialized_device(topology._app)
+    neighbor = make_neighbor(ieee=make_ieee(2), nwk=0x1234)
+    route = make_route(dest_nwk=0x1234, next_hop=0x1234)
+
+    with patch_device_tables(
+        dev,
+        neighbors=[
+            neighbor.replace(ieee=t.EUI64.convert("00:00:00:00:00:00:00:00")),
+            neighbor,
+            neighbor.replace(ieee=t.EUI64.convert("ff:ff:ff:ff:ff:ff:ff:ff")),
+        ],
+        routes=[route.replace(RouteStatus=zdo_t.RouteStatus.Inactive), route],
+    ):
+        await topology.scan()
+
+    assert topology.neighbors[dev.ieee] == [neighbor]
+    assert topology.routes[dev.ieee] == [route]
 
 
 async def test_scan_router_many(topology, make_initialized_device) -> None:
@@ -406,6 +427,9 @@ async def test_periodic_scan_failure(mock_scan, topology):
     topology.start_periodic_scans(0.01)
     await asyncio.sleep(0.1)
     topology.stop_periodic_scans()
+
+    # The loop continues after a failed scan
+    assert mock_scan.call_count > 1
 
 
 class ControlledScans:
