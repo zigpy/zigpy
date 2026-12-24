@@ -72,7 +72,7 @@ def test_cache_unsupported_attributes() -> None:
     assert cache.is_unsupported(HelperCluster.AttributeDefs.attr1)
     assert not cache.is_unsupported(HelperCluster.AttributeDefs.attr2)
 
-    with pytest.raises(UnsupportedAttribute):
+    with pytest.raises(UnsupportedAttribute, match="attr1.* is unsupported"):
         cache.get_value(HelperCluster.AttributeDefs.attr1)
 
     with pytest.raises(UnsupportedAttribute):

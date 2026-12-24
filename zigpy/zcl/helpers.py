@@ -70,8 +70,9 @@ class AttributeCacheLoadResult:
 def _convert_attribute_value(attr_def: ZCLAttributeDef, type_value: TypeValue) -> Any:
     """Convert a received attribute value into the attribute's declared type."""
 
-    # `dataN` values are untyped bytes, so they are re-read with the declared type
-    if isinstance(
+    # `dataN` values are untyped bytes, so they are re-read with the declared type. They
+    # are lists, which is checked first because `isinstance` is slow for `dataN` types.
+    if isinstance(type_value.value, list) and isinstance(
         type_value.value,
         (
             t.data8,
@@ -107,7 +108,12 @@ class UnsupportedAttribute(Exception):
     """Exception for unsupported attributes."""
 
     def __init__(self, attr_def: ZCLAttributeDef) -> None:
-        super().__init__(f"Attribute {attr_def} is unsupported")
+        super().__init__(attr_def)
+        self.attr_def = attr_def
+
+    def __str__(self) -> str:
+        """Format the message lazily, this is usually raised as control flow."""
+        return f"Attribute {self.attr_def} is unsupported"
 
 
 class AttributeCache:
