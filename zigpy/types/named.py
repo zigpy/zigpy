@@ -65,7 +65,7 @@ class BroadcastAddress(basic.enum16):
 class EUI64(basic.FixedList, item_type=basic.uint8_t, length=8):
     # EUI 64-bit ID (an IEEE address).
     def __repr__(self) -> str:
-        return ":".join(f"{i:02x}" for i in self[::-1])
+        return bytes(self[::-1]).hex(":")
 
     def __hash__(self) -> int:  # type: ignore[override]
         return hash(repr(self))
