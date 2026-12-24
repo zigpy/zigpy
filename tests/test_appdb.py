@@ -1817,6 +1817,7 @@ async def test_reinterview_changed_signature_round_trip(tmp_path) -> None:
     ep2.add_input_cluster(Identify.cluster_id)
 
     app.device_initialized(dev)
+    dev.relays = [t.NWK(0x1111)]
     await app.shutdown()
 
     # Reload: the original structure is intact
@@ -1841,7 +1842,8 @@ async def test_reinterview_changed_signature_round_trip(tmp_path) -> None:
     await app2._device_reinterviewed(old_dev, shadow)
     await app2.shutdown()
 
-    # Reload: only the new structure survives; the old endpoints are gone
+    # Reload: only the new structure survives; the old endpoints are gone. The relays
+    # are kept.
     app3 = await make_app_with_db(db)
     dev3 = app3.get_device(ieee)
     assert 1 not in dev3.endpoints
@@ -1849,6 +1851,7 @@ async def test_reinterview_changed_signature_round_trip(tmp_path) -> None:
     assert 3 in dev3.endpoints
     assert Basic.cluster_id in dev3.endpoints[3].in_clusters
     assert list(dev3.original_signature[SIG_ENDPOINTS]) == [3]
+    assert dev3.relays == [t.NWK(0x1111)]
 
     await app3.shutdown()
 

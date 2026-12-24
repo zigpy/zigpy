@@ -2241,15 +2241,15 @@ async def test_device_reinterviewed_persists_relays(app):
     ep.status = zigpy.endpoint.Status.ZDO_INIT
 
     app.devices[ieee] = shadow
+    app.add_listener(db_listener)
     await app._device_reinterviewed(old_dev, shadow)
 
     new_dev = app.devices[ieee]
 
-    # Relays should have been copied and re-persisted
+    # Relays should have been copied, saving the new device persists them
     assert new_dev._relays == t.Relays([t.NWK(0xAAAA)])
-    db_listener.device_relays_updated.assert_called_once_with(
-        new_dev, t.Relays([t.NWK(0xAAAA)])
-    )
+    db_listener.raw_device_initialized.assert_called_once_with(new_dev)
+    db_listener.device_relays_updated.assert_not_called()
 
 
 async def test_device_resolver_registration(app, ieee):
