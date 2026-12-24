@@ -406,6 +406,18 @@ async def test_reschedulable_timeout_cancel():
     assert len(callback.mock_calls) == 0
 
 
+async def test_reschedulable_timeout_reschedule_after_cancel():
+    """A cancelled timeout can be started again, with a later deadline."""
+    callback = Mock()
+    timeout = datastructures.ReschedulableTimeout(callback)
+
+    timeout.reschedule(0.01)
+    timeout.cancel()
+    timeout.reschedule(0.02)
+    await asyncio.sleep(0.04)
+    assert len(callback.mock_calls) == 1
+
+
 async def test_debouncer():
     """Test debouncer."""
 
@@ -802,3 +814,19 @@ async def test_request_limiter_adjust_max_concurrency(
 
     # It'll be bumped to 18, which is divisible by 3, 2, and 6
     assert limiter.max_concurrency == 18
+
+
+async def test_request_limiter_raising_max_concurrency_wakes_waiters() -> None:
+    """Waiting requests run as soon as the limit is raised."""
+    limiter = datastructures.RequestLimiter(1, {1: 1.0})
+
+    async with limiter(priority=1):
+        waiter = asyncio.create_task(limiter._acquire(priority=1))
+        await asyncio.sleep(0)
+        assert limiter.waiting_requests == 1
+
+        limiter.max_concurrency = 2
+        await asyncio.sleep(0)
+        assert waiter.done()
+
+        limiter._release(priority=1)

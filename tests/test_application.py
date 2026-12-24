@@ -1632,7 +1632,26 @@ async def test_move_network_to_new_channel():
         ) as mock_update,
         patch.object(app.backups, "create_backup", new=AsyncMock()) as mock_backup,
     ):
+        app.send_packet.reset_mock()
         await app.move_network_to_channel(new_channel=26, num_broadcasts=10)
+
+        # Every device on the network is told to move, more than once
+        broadcasts = [c.args[0] for c in app.send_packet.mock_calls]
+        assert len(broadcasts) == 10
+
+        for packet in broadcasts:
+            assert packet.dst.addr_mode == t.AddrMode.Broadcast
+            assert packet.dst.address == t.BroadcastAddress.ALL_DEVICES
+            assert packet.cluster_id == zdo_t.ZDOCmd.Mgmt_NWK_Update_req
+
+            _, [nwk_update] = app._device.zdo.deserialize(
+                packet.cluster_id, packet.data.serialize()
+            )
+            assert nwk_update == zdo_t.NwkUpdate(
+                ScanChannels=t.Channels.CHANNEL_26,
+                ScanDuration=zdo_t.NwkUpdate.CHANNEL_CHANGE_REQ,
+                nwkUpdateId=1,
+            )
 
         # Verify backup is created to persist the new channel
         assert len(mock_backup.mock_calls) == 1

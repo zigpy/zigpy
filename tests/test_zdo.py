@@ -50,7 +50,9 @@ async def test_request(zdo_f):
     ) as get_sequence:
         await zdo_f.request(2, 65535)
         assert zdo_f.device.request.call_count == 1
-        assert zdo_f.device.request.mock_calls[0].kwargs["expect_reply"] is True
+        kwargs = zdo_f.device.request.mock_calls[0].kwargs
+        assert (kwargs["profile"], kwargs["src_ep"], kwargs["dst_ep"]) == (0, 0, 0)
+        assert kwargs["expect_reply"] is True
         assert get_sequence.call_count == 1
 
 

@@ -171,6 +171,28 @@ async def test_initialize_image_notify_failure_does_not_block(
     ota.image_notify.assert_awaited_once()
 
 
+@pytest.mark.parametrize("known", ["model", "manufacturer"])
+async def test_initialize_reads_missing_model_info(
+    app: zigpy.application.ControllerApplication, known: str
+) -> None:
+    """The model info is read if only one of model and manufacturer is known."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+    setattr(dev, known, "Known")
+
+    ep = dev.add_endpoint(1)
+    ep.status = endpoint.Status.ZDO_INIT
+    basic = ep.add_input_cluster(Basic.cluster_id)
+
+    with mock_attribute_reads(
+        basic, {"model": "Model", "manufacturer": "Manufacturer"}
+    ):
+        await dev.initialize()
+
+    assert dev.model == "Model"
+    assert dev.manufacturer == "Manufacturer"
+
+
 async def test_initialize_read_ota_unsupported(
     app: zigpy.application.ControllerApplication,
 ) -> None:
@@ -2109,6 +2131,29 @@ async def test_device_cluster_direction_flipping(
         pytest.fail("Unexpected cluster type")
 
 
+async def test_zdo_request_is_answered(dev):
+    """A ZDO request received from a device reaches the ZDO endpoint."""
+    dev.packet_received(
+        t.ZigbeePacket(
+            src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+            src_ep=0,
+            dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+            dst_ep=0,
+            profile_id=0,
+            cluster_id=zdo_t.ZDOCmd.Match_Desc_req,
+            # TSN, NWK address, ZHA profile, one input cluster, no output clusters
+            data=t.SerializableBytes(b"\x42\x00\x00\x04\x01\x01\x00\x05\x00"),
+        )
+    )
+    await asyncio.gather(*dev.zdo._tasks)
+
+    [packet] = [c.args[0] for c in dev._application.send_packet.mock_calls]
+    assert packet.dst.address == dev.nwk
+    assert (packet.profile_id, packet.src_ep, packet.dst_ep) == (0, 0, 0)
+    assert packet.cluster_id == zdo_t.ZDOCmd.Match_Desc_rsp
+    assert packet.data.serialize() == b"\x42\x00\x00\x00\x01\x01"
+
+
 async def test_attribute_report_not_matched_with_request(dev):
     """Test that attribute reports don't match pending requests."""
     ep = dev.add_endpoint(1)
@@ -2165,6 +2210,9 @@ async def test_attribute_report_not_matched_with_request(dev):
 
     # The request should still be pending (not resolved by the attribute report)
     assert not request_task.done()
+
+    # The report itself is still handled
+    assert ep.on_off.get(OnOff.AttributeDefs.on_off) == t.Bool.true
 
     # The device now sends its real response
     default_rsp_hdr = foundation.ZCLHeader(
@@ -2478,6 +2526,32 @@ async def test_reinterview_already_in_progress(dev):
     await dev.reinterview()
 
     dev._application._device_reinterviewed.assert_not_called()
+
+
+async def test_reinterview_concurrent(dev):
+    """A re-interview is skipped while an earlier one is still running."""
+    discovery = asyncio.Event()
+
+    async def discover(self):
+        assert self.reinterviewing
+        await discovery.wait()
+
+    dev._application.devices[dev.ieee] = dev
+    dev._application._device_reinterviewed = AsyncMock()
+
+    with patch.object(device.ZigbeeDevice, "_discover", discover):
+        first = asyncio.create_task(dev.reinterview())
+        await asyncio.sleep(0)
+        assert dev.reinterviewing
+
+        second = asyncio.create_task(dev.reinterview())
+        await asyncio.sleep(0)
+        assert second.done()
+
+        discovery.set()
+        await first
+
+    assert len(dev._application._device_reinterviewed.mock_calls) == 1
 
 
 async def test_reinterview_during_initialization(dev):
@@ -2800,8 +2874,9 @@ async def test_request_retry_delay_releases_concurrency(app) -> None:
             task.cancel()
 
 
-async def test_request_cancelled_while_waiting_is_not_retried(app) -> None:
-    """A request dropped from the queue by `cancel_waiting` must not re-queue itself."""
+@pytest.mark.parametrize("handler", ["handle_join", "handle_leave"])
+async def test_request_cancelled_while_waiting_is_not_retried(app, handler) -> None:
+    """Requests still queued when a device re-joins or leaves are dropped for good."""
     dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
 
     # Occupy the only slot of the `LOW` tier so that requests have to wait
@@ -2831,9 +2906,11 @@ async def test_request_cancelled_while_waiting_is_not_retried(app) -> None:
             while dev._concurrent_requests_semaphore.waiting_requests < len(tasks):
                 await asyncio.sleep(0)
 
-        dev._concurrent_requests_semaphore.cancel_waiting(
-            zigpy.exceptions.DeliveryError("Device has re-joined the network")
-        )
+        with patch.object(dev, "schedule_initialize"):
+            if handler == "handle_join":
+                app.handle_join(nwk=dev.nwk, ieee=dev.ieee, parent_nwk=None)
+            else:
+                app.handle_leave(nwk=dev.nwk, ieee=dev.ieee)
 
         results = await asyncio.wait_for(
             asyncio.gather(*tasks, return_exceptions=True), timeout=1
