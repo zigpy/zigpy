@@ -118,7 +118,9 @@ async def read_attributes(cluster, attribute_ids: list[int]) -> dict[int, Any]:
 
     with patch.object(cluster, "reply") as reply_mock:
         cluster.handle_message(hdr, command)
-        call = reply_mock.mock_calls[0]
+
+    # The Read Attributes Response is not followed by a Default Response
+    [call] = reply_mock.mock_calls
 
     return call.args[2](call.args[3])
 
