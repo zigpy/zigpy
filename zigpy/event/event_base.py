@@ -33,6 +33,11 @@ class EventListener:
 
     callback: Callable
     with_context: bool
+    is_coroutine: bool = dataclasses.field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Check the callback once, `iscoroutinefunction` is too slow for every event."""
+        object.__setattr__(self, "is_coroutine", iscoroutinefunction(self.callback))
 
 
 class EventBase:
@@ -130,7 +135,7 @@ class EventBase:
                 )
                 continue
 
-            if iscoroutinefunction(listener.callback):
+            if listener.is_coroutine:
                 task = asyncio.create_task(call)
                 self._event_tasks.append(task)
                 task.add_done_callback(self._event_tasks.remove)
