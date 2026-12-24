@@ -194,6 +194,55 @@ async def test_initialize_read_ota_unsupported(
     assert dev.manufacturer == "Manufacturer"
 
 
+async def test_initialize_read_ota_reply_wrong_direction(
+    app: zigpy.application.ControllerApplication,
+) -> None:
+    """Test that an OTA attribute read reply with the wrong direction is accepted."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    ep = dev.add_endpoint(1)
+    ep.status = endpoint.Status.ZDO_INIT
+
+    basic = ep.add_input_cluster(Basic.cluster_id)
+    ota = ep.add_output_cluster(Ota.cluster_id)
+
+    async def send_packet(packet: t.ZigbeePacket) -> None:
+        hdr, cmd = ota.deserialize(packet.data.serialize())
+
+        if hdr.command_id != foundation.GeneralCommand.Read_Attributes:
+            return
+
+        assert packet.cluster_id == Ota.cluster_id
+        assert hdr.direction == foundation.Direction.Server_to_Client
+        assert cmd.attribute_ids == [Ota.AttributeDefs.current_file_version.id]
+
+        # Captured from an SMLIGHT ZREL-MG24: the frame control is 0x18, not 0x10
+        app.packet_received(
+            t.ZigbeePacket(
+                src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+                src_ep=1,
+                dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+                dst_ep=1,
+                profile_id=260,
+                cluster_id=Ota.cluster_id,
+                data=t.SerializableBytes(
+                    bytes([0x18, hdr.tsn]) + bytes.fromhex("010200002300010109")
+                ),
+            )
+        )
+
+    app.send_packet.side_effect = send_packet
+
+    with mock_attribute_reads(
+        basic, {"model": "Model", "manufacturer": "Manufacturer"}
+    ):
+        await dev.initialize()
+
+    app.device_initialized.assert_called_once_with(dev)
+    assert ota.get(Ota.AttributeDefs.current_file_version) == 0x09010100
+
+
 async def test_initialize_fail(dev):
     async def mockrequest(nwk, tries=None, delay=None):
         return [1, dev.nwk, []]
@@ -2107,6 +2156,101 @@ async def test_device_cluster_direction_flipping(
         assert returned_cluster is output_cluster
     else:
         pytest.fail("Unexpected cluster type")
+
+
+@pytest.mark.parametrize(
+    (
+        "is_server",
+        "advertised",
+        "direction",
+        "command",
+        "payload",
+        "expected_match",
+    ),
+    [
+        # Replies with the correct direction
+        (True, True, "Server_to_Client", "Read_Attributes_rsp", "0000001001", True),
+        (False, True, "Client_to_Server", "Read_Attributes_rsp", "0000001001", True),
+        # Replies with the wrong direction
+        (True, True, "Client_to_Server", "Read_Attributes_rsp", "0000001001", True),
+        (False, True, "Server_to_Client", "Read_Attributes_rsp", "0000001001", True),
+        (False, True, "Server_to_Client", "Default_Response", "0086", True),
+        # The request was sent to a cluster that the device only has the other side of
+        (True, False, "Server_to_Client", "Read_Attributes_rsp", "0000001001", True),
+        # Not replies: the device sends a request, a report, or a cluster command that
+        # uses the same TSN
+        (True, True, "Client_to_Server", "Read_Attributes", "0000", False),
+        (False, True, "Server_to_Client", "Report_Attributes", "00001001", False),
+        (True, True, "Client_to_Server", OnOff.ServerCommandDefs.on, "", False),
+    ],
+)
+async def test_reply_direction_matching(
+    dev: device.Device,
+    is_server: bool,
+    advertised: bool,
+    direction: str,
+    command: str | foundation.ZCLCommandDef,
+    payload: str,
+    expected_match: bool,
+) -> None:
+    """Test that replies are matched to requests even if their direction is wrong."""
+    ep = dev.add_endpoint(1)
+
+    if is_server == advertised:
+        ep.add_input_cluster(OnOff.cluster_id)
+    else:
+        ep.add_output_cluster(OnOff.cluster_id)
+
+    if advertised:
+        cluster = ep.on_off if is_server else ep.out_clusters[OnOff.cluster_id]
+    else:
+        cluster = OnOff(ep, is_server=is_server)
+
+    dev._application.send_packet.reset_mock()
+    request_task = asyncio.create_task(
+        cluster.read_attributes_raw([OnOff.AttributeDefs.on_off.id], retries=0)
+    )
+    await asyncio.sleep(0)
+
+    sent_packet = dev._application.send_packet.mock_calls[0].args[0]
+    sent_hdr, _ = foundation.ZCLHeader.deserialize(sent_packet.data.serialize())
+
+    if isinstance(command, str):
+        frame_type = foundation.FrameType.GLOBAL_COMMAND
+        command_id = foundation.GeneralCommand[command]
+    else:
+        frame_type = foundation.FrameType.CLUSTER_COMMAND
+        command_id = command.id
+
+    reply_hdr = foundation.ZCLHeader(
+        frame_control=foundation.FrameControl(
+            frame_type=frame_type,
+            is_manufacturer_specific=False,
+            direction=foundation.Direction[direction],
+            disable_default_response=True,
+            reserved=0,
+        ),
+        tsn=sent_hdr.tsn,
+        command_id=command_id,
+    )
+
+    dev.packet_received(
+        t.ZigbeePacket(
+            src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+            src_ep=1,
+            dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+            dst_ep=1,
+            profile_id=260,
+            cluster_id=OnOff.cluster_id,
+            data=t.SerializableBytes(reply_hdr.serialize() + bytes.fromhex(payload)),
+        )
+    )
+
+    if expected_match:
+        await request_task
+    else:
+        with pytest.raises(TimeoutError):
+            await request_task
 
 
 async def test_attribute_report_not_matched_with_request(dev):
