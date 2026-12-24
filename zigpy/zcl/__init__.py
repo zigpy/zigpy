@@ -257,6 +257,17 @@ class OtaQueryCacheClearedEvent:
     endpoint_id: int | None
 
 
+AttributeEvent = (
+    AttributeReadEvent
+    | AttributeReportedEvent
+    | AttributeWrittenEvent
+    | AttributeUpdatedEvent
+    | AttributeUnsupportedEvent
+    | AttributeReportingConfiguredEvent
+    | AttributeClearedEvent
+)
+
+
 def convert_list_schema(
     schema: Sequence[type], command_id: int, direction: foundation.Direction
 ) -> type[t.Struct]:
@@ -597,6 +608,66 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
             self._attr_cache.set_value(attr_def, value, type_value=type_value)
 
         return cached_value
+
+    def _emit_attribute_event(
+        self,
+        event_cls: type[AttributeEvent],
+        attr: foundation.ZCLAttributeDef | int,
+        manufacturer_code: int | None,
+        **kwargs: Any,
+    ) -> None:
+        """Emit an event for an attribute, or for the ID of an undefined attribute."""
+        attr_name: str | None = None
+
+        if isinstance(attr, foundation.ZCLAttributeDef):
+            attr_name = attr.name
+            attr = attr.id
+
+        self.emit(
+            event_cls.event_type,
+            event_cls(
+                device_ieee=str(self.endpoint.device.ieee),
+                endpoint_id=self.endpoint.endpoint_id,
+                cluster_type=self._type,
+                cluster_id=self.cluster_id,
+                attribute_name=attr_name,
+                attribute_id=attr,
+                manufacturer_code=manufacturer_code,
+                **kwargs,
+            ),
+        )
+
+    def _handle_received_attribute(
+        self,
+        event_cls: type[AttributeReadEvent | AttributeReportedEvent],
+        attr_def: foundation.ZCLAttributeDef,
+        value: Any,
+        type_value: foundation.TypeValue,
+        manufacturer_code: int | None,
+    ) -> None:
+        """Update an attribute that was read or reported and emit its event."""
+        cached_value = self._legacy_apply_quirk_attribute_update(
+            attr_def, value, type_value
+        )
+
+        if cached_value is None:
+            # Quirk swallowed the attribute
+            return
+        elif cached_value != value:
+            # Quirk transformed the value, emit AttributeUpdatedEvent
+            self._emit_attribute_event(
+                AttributeUpdatedEvent, attr_def, manufacturer_code, value=cached_value
+            )
+        else:
+            # Value unchanged, emit AttributeReadEvent or AttributeReportedEvent
+            self._emit_attribute_event(
+                event_cls,
+                attr_def,
+                manufacturer_code,
+                raw_value=type_value.value,
+                data_type=type_value.type,
+                value=value,
+            )
 
     @classmethod
     def find_attributes(
@@ -1015,20 +1086,13 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                     with self._quirk_attribute_update(attr.attrid, hdr.manufacturer):
                         self._update_attribute(attr.attrid, value)
 
-                    self.emit(
-                        AttributeReportedEvent.event_type,
-                        AttributeReportedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=None,
-                            attribute_id=attr.attrid,
-                            manufacturer_code=hdr.manufacturer,
-                            raw_value=attr.value.value,
-                            data_type=attr.value.type,
-                            value=value,
-                        ),
+                    self._emit_attribute_event(
+                        AttributeReportedEvent,
+                        attr.attrid,
+                        hdr.manufacturer,
+                        raw_value=value,
+                        data_type=attr.value.type,
+                        value=value,
                     )
                     continue
 
@@ -1045,45 +1109,13 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                     )
                     continue
 
-                cached_value = self._legacy_apply_quirk_attribute_update(
-                    attr_def, value, attr.value
+                self._handle_received_attribute(
+                    AttributeReportedEvent,
+                    attr_def,
+                    value,
+                    attr.value,
+                    hdr.manufacturer,
                 )
-
-                if cached_value is None:
-                    # Quirk swallowed the attribute
-                    continue
-                elif cached_value != value:
-                    # Quirk transformed the value, emit AttributeUpdatedEvent
-                    self.emit(
-                        AttributeUpdatedEvent.event_type,
-                        AttributeUpdatedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr_def.id,
-                            manufacturer_code=hdr.manufacturer,
-                            value=cached_value,
-                        ),
-                    )
-                else:
-                    # Value unchanged, emit AttributeReportedEvent
-                    self.emit(
-                        AttributeReportedEvent.event_type,
-                        AttributeReportedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr.attrid,
-                            manufacturer_code=hdr.manufacturer,
-                            raw_value=attr.value.value,
-                            data_type=attr.value.type,
-                            value=value,
-                        ),
-                    )
 
         # ZCL R8 2.5.12.2: a Default Response is never sent in response to another
         # Default Response
@@ -1522,58 +1554,17 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
 
                 success[attribute_map[attr_def]] = value
 
-                cached_value = self._legacy_apply_quirk_attribute_update(
-                    attr_def, value, record.value
+                self._handle_received_attribute(
+                    AttributeReadEvent,
+                    attr_def,
+                    value,
+                    record.value,
+                    manufacturer_code,
                 )
-
-                if cached_value is None:
-                    # Quirk swallowed the attribute
-                    continue
-                elif cached_value != value:
-                    # Quirk transformed the value, emit AttributeUpdatedEvent
-                    self.emit(
-                        AttributeUpdatedEvent.event_type,
-                        AttributeUpdatedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr_def.id,
-                            manufacturer_code=manufacturer_code,
-                            value=cached_value,
-                        ),
-                    )
-                else:
-                    # Value unchanged, emit AttributeReadEvent
-                    self.emit(
-                        AttributeReadEvent.event_type,
-                        AttributeReadEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr_def.id,
-                            manufacturer_code=manufacturer_code,
-                            raw_value=record.value.value,
-                            data_type=record.value.type,
-                            value=value,
-                        ),
-                    )
             else:
                 if record.status == foundation.Status.UNSUPPORTED_ATTRIBUTE:
-                    self.emit(
-                        AttributeUnsupportedEvent.event_type,
-                        AttributeUnsupportedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr_def.id,
-                            manufacturer_code=manufacturer_code,
-                        ),
+                    self._emit_attribute_event(
+                        AttributeUnsupportedEvent, attr_def, manufacturer_code
                     )
 
                 failure[attribute_map[attr_def]] = record.status
@@ -1623,18 +1614,8 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                 self._attr_cache.set_legacy_value(attrid, value)
 
                 if not suppressed:
-                    self.emit(
-                        AttributeUpdatedEvent.event_type,
-                        AttributeUpdatedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=None,
-                            attribute_id=attrid,
-                            manufacturer_code=None,
-                            value=value,
-                        ),
+                    self._emit_attribute_event(
+                        AttributeUpdatedEvent, attrid, None, value=value
                     )
 
                     # Legacy `listener_event`, will be removed in the near future
@@ -1646,36 +1627,20 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
 
         if value is None:
             self._attr_cache.remove(attr_def)
-            self.emit(
-                AttributeClearedEvent.event_type,
-                AttributeClearedEvent(
-                    device_ieee=str(self.endpoint.device.ieee),
-                    endpoint_id=self.endpoint.endpoint_id,
-                    cluster_type=self._type,
-                    cluster_id=self.cluster_id,
-                    attribute_name=attr_def.name,
-                    attribute_id=attr_def.id,
-                    manufacturer_code=self._get_effective_manufacturer_code(attr_def),
-                ),
+            self._emit_attribute_event(
+                AttributeClearedEvent,
+                attr_def,
+                self._get_effective_manufacturer_code(attr_def),
             )
         else:
             self._attr_cache.set_value(attr_def, value)
 
             if not suppressed:
-                self.emit(
-                    AttributeUpdatedEvent.event_type,
-                    AttributeUpdatedEvent(
-                        device_ieee=str(self.endpoint.device.ieee),
-                        endpoint_id=self.endpoint.endpoint_id,
-                        cluster_type=self._type,
-                        cluster_id=self.cluster_id,
-                        attribute_name=attr_def.name,
-                        attribute_id=attr_def.id,
-                        manufacturer_code=self._get_effective_manufacturer_code(
-                            attr_def
-                        ),
-                        value=value,
-                    ),
+                self._emit_attribute_event(
+                    AttributeUpdatedEvent,
+                    attr_def,
+                    self._get_effective_manufacturer_code(attr_def),
+                    value=value,
                 )
 
                 # Legacy `listener_event`, will be removed in the near future
@@ -1799,34 +1764,18 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                         type_value=type_values[record.attrid],
                     )
                 elif record.status == foundation.Status.UNSUPPORTED_ATTRIBUTE:
-                    self.emit(
-                        AttributeUnsupportedEvent.event_type,
-                        AttributeUnsupportedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr_def.id,
-                            manufacturer_code=manufacturer_code,
-                        ),
+                    self._emit_attribute_event(
+                        AttributeUnsupportedEvent, attr_def, manufacturer_code
                     )
 
-                self.emit(
-                    AttributeWrittenEvent.event_type,
-                    AttributeWrittenEvent(
-                        device_ieee=str(self.endpoint.device.ieee),
-                        endpoint_id=self.endpoint.endpoint_id,
-                        cluster_type=self._type,
-                        cluster_id=self.cluster_id,
-                        attribute_name=attr_def.name,
-                        attribute_id=attr_def.id,
-                        manufacturer_code=manufacturer_code,
-                        raw_value=type_values[record.attrid].value,
-                        data_type=type_values[record.attrid].type,
-                        value=attribute_values[record.attrid],
-                        status=record.status,
-                    ),
+                self._emit_attribute_event(
+                    AttributeWrittenEvent,
+                    attr_def,
+                    manufacturer_code,
+                    raw_value=type_values[record.attrid].value,
+                    data_type=type_values[record.attrid].type,
+                    value=attribute_values[record.attrid],
+                    status=record.status,
                 )
 
         # TODO: ditch the low-level return type
@@ -1949,33 +1898,17 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
             for attr_def, status in group_results.items():
                 if status == foundation.Status.SUCCESS:
                     self._attr_cache.remove_unsupported(attr_def)
-                    self.emit(
-                        AttributeReportingConfiguredEvent.event_type,
-                        AttributeReportingConfiguredEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr_def.id,
-                            manufacturer_code=manufacturer_code,
-                            min_interval=config[attr_def].min_interval,
-                            max_interval=config[attr_def].max_interval,
-                            reportable_change=config[attr_def].reportable_change,
-                        ),
+                    self._emit_attribute_event(
+                        AttributeReportingConfiguredEvent,
+                        attr_def,
+                        manufacturer_code,
+                        min_interval=config[attr_def].min_interval,
+                        max_interval=config[attr_def].max_interval,
+                        reportable_change=config[attr_def].reportable_change,
                     )
                 elif status == foundation.Status.UNSUPPORTED_ATTRIBUTE:
-                    self.emit(
-                        AttributeUnsupportedEvent.event_type,
-                        AttributeUnsupportedEvent(
-                            device_ieee=str(self.endpoint.device.ieee),
-                            endpoint_id=self.endpoint.endpoint_id,
-                            cluster_type=self._type,
-                            cluster_id=self.cluster_id,
-                            attribute_name=attr_def.name,
-                            attribute_id=attr_def.id,
-                            manufacturer_code=manufacturer_code,
-                        ),
+                    self._emit_attribute_event(
+                        AttributeUnsupportedEvent, attr_def, manufacturer_code
                     )
 
             results.update(group_results)
@@ -2189,17 +2122,10 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         """Adds unsupported attribute."""
         attr_def = self.find_attribute(attr, manufacturer_code=manufacturer_code)
 
-        self.emit(
-            AttributeUnsupportedEvent.event_type,
-            AttributeUnsupportedEvent(
-                device_ieee=str(self.endpoint.device.ieee),
-                endpoint_id=self.endpoint.endpoint_id,
-                cluster_type=self._type,
-                cluster_id=self.cluster_id,
-                attribute_name=attr_def.name,
-                attribute_id=attr_def.id,
-                manufacturer_code=self._get_effective_manufacturer_code(attr_def),
-            ),
+        self._emit_attribute_event(
+            AttributeUnsupportedEvent,
+            attr_def,
+            self._get_effective_manufacturer_code(attr_def),
         )
 
 
