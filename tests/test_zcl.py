@@ -368,20 +368,52 @@ def test_attribute_report_manufacturer_specific_does_not_update_zcl_attribute(
     assert metering._attr_cache._legacy_cache[0x0302].value == 0x0200
 
 
-@pytest.mark.parametrize(
-    "bad_value",
-    [
+# Received values that do not fit the type of the attribute
+UNCONVERTIBLE_VALUES = [
+    (
+        Metering.AttributeDefs.current_summ_delivered,
         foundation.TypeValue(
             type=foundation.DataTypeId.string, value=t.CharacterString("abc")
         ),
+    ),
+    (
+        Metering.AttributeDefs.current_summ_delivered,
         foundation.TypeValue(type=foundation.DataTypeId.int64, value=t.int64s(-1)),
+    ),
+    (
+        Metering.AttributeDefs.current_summ_delivered,
         foundation.TypeValue(
             type=foundation.DataTypeId.data16, value=t.data16([0x01, 0x02])
         ),
+    ),
+    (
+        Metering.AttributeDefs.current_summ_delivered,
         foundation.TypeValue(type=foundation.DataTypeId.array, value=[1]),
-    ],
-)
-def test_attribute_report_unconvertible_value(app_mock, bad_value) -> None:
+    ),
+    # Octet strings do not turn an integer into that many zero bytes
+    (
+        Metering.AttributeDefs.site_id,
+        foundation.TypeValue(type=foundation.DataTypeId.uint8, value=t.uint8_t(5)),
+    ),
+    (
+        Metering.AttributeDefs.site_id,
+        foundation.TypeValue(type=foundation.DataTypeId.enum8, value=t.enum8(3)),
+    ),
+    (
+        Metering.AttributeDefs.site_id,
+        foundation.TypeValue(type=foundation.DataTypeId.bool_, value=t.Bool.true),
+    ),
+    (
+        Metering.AttributeDefs.site_id,
+        foundation.TypeValue(
+            type=foundation.DataTypeId.uint64, value=t.uint64_t(2**64 - 2)
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize(("attr_def", "bad_value"), UNCONVERTIBLE_VALUES)
+def test_attribute_report_unconvertible_value(app_mock, attr_def, bad_value) -> None:
     """A reported value that does not fit its attribute's type is dropped alone."""
     dev = add_initialized_device(app_mock, nwk=0x1234, ieee=make_ieee(1))
     metering = Metering(dev.endpoints[1])
@@ -401,7 +433,7 @@ def test_attribute_report_unconvertible_value(app_mock, bad_value) -> None:
         report.schema(
             [
                 foundation.Attribute(
-                    attrid=Metering.AttributeDefs.current_summ_delivered.id,
+                    attrid=attr_def.id,
                     value=bad_value,
                 ),
                 foundation.Attribute(
@@ -416,23 +448,13 @@ def test_attribute_report_unconvertible_value(app_mock, bad_value) -> None:
 
     assert [(e.attribute_name, e.value) for e in events] == [("divisor", 1000)]
     assert metering.get(Metering.AttributeDefs.divisor) == 1000
-    assert metering.get(Metering.AttributeDefs.current_summ_delivered) is None
+    assert metering.get(attr_def) is None
 
 
-@pytest.mark.parametrize(
-    "bad_value",
-    [
-        foundation.TypeValue(
-            type=foundation.DataTypeId.string, value=t.CharacterString("abc")
-        ),
-        foundation.TypeValue(type=foundation.DataTypeId.int64, value=t.int64s(-1)),
-        foundation.TypeValue(
-            type=foundation.DataTypeId.data16, value=t.data16([0x01, 0x02])
-        ),
-        foundation.TypeValue(type=foundation.DataTypeId.array, value=[1]),
-    ],
-)
-async def test_read_attributes_unconvertible_value(app_mock, bad_value) -> None:
+@pytest.mark.parametrize(("attr_def", "bad_value"), UNCONVERTIBLE_VALUES)
+async def test_read_attributes_unconvertible_value(
+    app_mock, attr_def, bad_value
+) -> None:
     """A read value that does not fit its attribute's type fails that attribute alone."""
     dev = add_initialized_device(app_mock, nwk=0x1234, ieee=make_ieee(1))
     metering = Metering(dev.endpoints[1])
@@ -446,7 +468,7 @@ async def test_read_attributes_unconvertible_value(app_mock, bad_value) -> None:
     ].schema(
         status_records=[
             foundation.ReadAttributeRecord(
-                attrid=Metering.AttributeDefs.current_summ_delivered.id,
+                attrid=attr_def.id,
                 status=foundation.Status.SUCCESS,
                 value=bad_value,
             ),
@@ -464,21 +486,14 @@ async def test_read_attributes_unconvertible_value(app_mock, bad_value) -> None:
         metering, "read_attributes_raw", AsyncMock(return_value=read_rsp)
     ):
         success, failure = await metering.read_attributes(
-            [
-                Metering.AttributeDefs.current_summ_delivered,
-                Metering.AttributeDefs.divisor,
-            ]
+            [attr_def, Metering.AttributeDefs.divisor]
         )
 
     assert success == {Metering.AttributeDefs.divisor: 1000}
-    assert failure == {
-        Metering.AttributeDefs.current_summ_delivered: (
-            foundation.Status.INVALID_DATA_TYPE
-        )
-    }
+    assert failure == {attr_def: foundation.Status.INVALID_DATA_TYPE}
     assert [(e.attribute_name, e.value) for e in events] == [("divisor", 1000)]
     assert metering.get(Metering.AttributeDefs.divisor) == 1000
-    assert metering.get(Metering.AttributeDefs.current_summ_delivered) is None
+    assert metering.get(attr_def) is None
 
 
 def test_handle_request_unknown(cluster):
