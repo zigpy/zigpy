@@ -216,10 +216,6 @@ class PriorityLock(PriorityDynamicBoundedSemaphore):
         raise ValueError("Max value of lock cannot be updated")
 
 
-# Backwards compatibility
-DynamicBoundedSemaphore = PriorityDynamicBoundedSemaphore
-
-
 class ReschedulableTimeout:
     """Timeout object made to be efficiently rescheduled continuously."""
 
@@ -354,7 +350,6 @@ class RequestLimiter:
         if max_concurrency < 0:
             raise ValueError(f"max_concurrency must be >= 0: {max_concurrency}")
 
-        self._lock = asyncio.Lock()
         self._capacity_fractions = capacities
         self._sorted_priorities = sorted(capacities.keys())
 

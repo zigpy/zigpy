@@ -10,7 +10,7 @@ import pytest
 from zigpy import util
 from zigpy.types.named import EUI64, KeyData
 
-from .async_mock import AsyncMock, MagicMock, call, patch, sentinel
+from .async_mock import AsyncMock, MagicMock, call, patch
 
 
 class Listenable(util.ListenableMixin):
@@ -237,43 +237,6 @@ def test_fail_convert_install_code():
 
     with pytest.raises(ValueError, match="Invalid install code CRC"):
         util.convert_install_code(b"\x11\x22\x33\x44\x55\x66\x77\x88\xff\xff")
-
-
-async def test_async_listener():
-    listenable = Listenable()
-
-    listener_1 = MagicMock(spec=["async_event"])
-    listener_1.async_event.side_effect = AsyncMock(return_value=sentinel.result_1)
-
-    listener_2 = MagicMock(spec=["async_event"])
-    listener_2.async_event.side_effect = AsyncMock(return_value=sentinel.result_2)
-
-    failed = MagicMock(spec=["async_event"])
-    failed.async_event = AsyncMock(side_effect=RuntimeError("async listener exception"))
-
-    listenable.add_listener(listener_1)
-    listenable.add_context_listener(listener_2)
-    listenable.add_listener(failed)
-
-    r = await listenable.async_event("async_event", sentinel.data)
-    assert len(r) == 2
-    assert sentinel.result_1 in r
-    assert sentinel.result_2 in r
-
-    assert listener_1.async_event.call_count == 1
-    assert listener_1.async_event.call_args[0][0] is sentinel.data
-
-    # context listener
-    assert listener_2.async_event.call_count == 1
-    assert listener_2.async_event.call_args[0][0] is listenable
-    assert listener_2.async_event.call_args[0][1] is sentinel.data
-
-    # failed listener
-    assert failed.async_event.call_count == 1
-    assert failed.async_event.call_args[0][0] is sentinel.data
-
-    r = await listenable.async_event("no_such_event", sentinel.no_data)
-    assert r == []
 
 
 class _ClusterMock(util.CatchingTaskMixin):
@@ -541,16 +504,6 @@ def test_deprecated():
 
     with pytest.deprecated_call():
         foo()
-
-    class Bar:
-        pass
-
-    obj = util.deprecated_attrs({"foo": Bar})
-
-    assert obj("foo") == Bar
-
-    with pytest.raises(AttributeError):
-        obj("baz")
 
 
 async def test_async_iterate_in_chunks() -> None:

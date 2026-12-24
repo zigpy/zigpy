@@ -883,15 +883,6 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         if popped is not None and popped is not device:
             popped.on_remove()
 
-    def deserialize(
-        self,
-        sender: ZigbeeDevice,
-        endpoint_id: t.uint8_t,
-        cluster_id: t.uint16_t,
-        data: bytes,
-    ) -> tuple[Any, bytes]:
-        return sender.deserialize(endpoint_id, cluster_id, data)
-
     def handle_join(
         self,
         nwk: t.NWK,
@@ -1922,9 +1913,6 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         )
 
         key = zigpy.util.convert_install_code(code)
-
-        if key is None:
-            raise ValueError(f"Invalid install code: {code!r}")
 
         await self.permit_with_link_key(node=node, link_key=key, time_s=time_s)
 
