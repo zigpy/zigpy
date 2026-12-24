@@ -1216,7 +1216,7 @@ class ZCLCommandDef(t.BaseDataclassMixin):
                     f"Schema parameter {name} must be a valid Python identifier"
                 )
 
-            cls_attrs["__annotations__"][plain_name] = "None"
+            cls_attrs["__annotations__"][plain_name] = None
             cls_attrs[plain_name] = t.StructField(
                 type=param_type,
                 optional=name.endswith("?"),

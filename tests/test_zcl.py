@@ -1652,6 +1652,38 @@ def test_zcl_cluster_subclass_keeps_same_id_commands():
         }
 
 
+def test_zcl_cluster_subclass_keeps_parent_definitions():
+    """Test that subclassing a cluster does not replace its parent's definitions."""
+
+    class ParentCluster(zcl.Cluster):
+        cluster_id = 0xABCD
+        ep_attribute = "parent_cluster"
+        _skip_registry = True
+
+        class AttributeDefs(zcl.BaseAttributeDefs):
+            attr = foundation.ZCLAttributeDef(id=0x0001, type=t.uint8_t)
+
+        class ServerCommandDefs(zcl.BaseCommandDefs):
+            server_command = foundation.ZCLCommandDef(id=0x01, schema={})
+
+        class ClientCommandDefs(zcl.BaseCommandDefs):
+            client_command = foundation.ZCLCommandDef(id=0x02, schema={})
+
+    class ChildCluster(ParentCluster):
+        pass
+
+    for cluster in (ParentCluster, ChildCluster):
+        assert cluster.attributes[0x0001] is ParentCluster.AttributeDefs.attr
+        assert (
+            cluster.server_commands[0x01]
+            is ParentCluster.ServerCommandDefs.server_command
+        )
+        assert (
+            cluster.client_commands[0x02]
+            is ParentCluster.ClientCommandDefs.client_command
+        )
+
+
 def test_zcl_cluster_subclass_old_style_definitions():
     """Subclasses of clusters with old-style definitions inherit the rebuilt defs."""
 
