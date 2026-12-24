@@ -150,6 +150,44 @@ async def test_no_database(tmp_path):
     assert db_mock.return_value.load.call_count == 1
 
 
+async def test_unchanged_relays(tmp_path):
+    """Test that relays are only saved when they change, or with a new device."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    # The device is not in the database yet, so its relays can't be saved
+    dev = app.add_device(ieee=make_ieee(), nwk=0x1234)
+    dev.relays = [t.NWK(0x1111)]
+    await app._dblistener._callback_handlers.join()
+
+    with patch.object(
+        app._dblistener,
+        "_save_device_relays",
+        wraps=app._dblistener._save_device_relays,
+    ) as save_relays:
+        ep = dev.add_endpoint(1)
+        ep.status = zigpy.endpoint.Status.ZDO_INIT
+        ep.profile_id = 260
+        ep.device_type = profiles.zha.DeviceType.PUMP
+        app.device_initialized(dev)
+
+        dev.relays = [t.NWK(0x1111)]
+        await app._dblistener._callback_handlers.join()
+        assert save_relays.call_args_list == [call(dev.ieee, [t.NWK(0x1111)])]
+
+        dev.relays = [t.NWK(0x2222)]
+        dev.relays = [t.NWK(0x2222)]
+        await app._dblistener._callback_handlers.join()
+        assert save_relays.call_args_list[1:] == [call(dev.ieee, [t.NWK(0x2222)])]
+
+    dev.relays = [t.NWK(0x1111)]
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    assert app2.get_device(dev.ieee).relays == [t.NWK(0x1111)]
+    await app2.shutdown()
+
+
 @patch("zigpy.device.Device.schedule_initialize", new=mock_dev_init(True))
 async def test_database(tmp_path):
     db = tmp_path / "test.db"
