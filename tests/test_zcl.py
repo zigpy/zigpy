@@ -1731,6 +1731,21 @@ def test_zcl_cluster_subclass_old_style_definitions():
         "client_command",
     }
 
+    # Old-style dicts can also hold definition objects, e.g. ones copied from a parent
+    class TestClusterCopiedDefinitions(TestCluster):
+        attributes = {
+            **TestCluster.attributes,
+            0x1236: foundation.ZCLAttributeDef(name="attribute3", type=t.uint8_t),
+        }
+
+    assert set(TestClusterCopiedDefinitions.attributes_by_name) == {
+        "attribute",
+        "attribute2",
+        "attribute3",
+    }
+    assert TestClusterCopiedDefinitions.AttributeDefs.attribute3.id == 0x1236
+    assert set(TestCluster.attributes) == {0x1234, 0x1235}
+
 
 async def test_zcl_cluster_definition_invalid_name():
     # This is fine
