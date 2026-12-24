@@ -40,6 +40,21 @@ class EventListener:
         object.__setattr__(self, "is_coroutine", iscoroutinefunction(self.callback))
 
 
+class Unsubscribe:
+    """Callable removing a listener: a fraction of the size of an equivalent closure."""
+
+    __slots__ = ("_listener", "_listeners")
+
+    def __init__(self, listeners: list[EventListener], listener: EventListener) -> None:
+        self._listeners = listeners
+        self._listener = listener
+
+    def __call__(self) -> None:
+        """Unsubscribe the listener, if it still is subscribed."""
+        if self._listener in self._listeners:
+            self._listeners.remove(self._listener)
+
+
 class EventBase:
     """Base class for event handling and emitting objects."""
 
@@ -59,12 +74,7 @@ class EventBase:
         listeners: list = self._event_listeners.setdefault(event_name, [])
         listeners.append(listener)
 
-        def unsubscribe() -> None:
-            """Unsubscribe listeners."""
-            if listener in listeners:
-                listeners.remove(listener)
-
-        return unsubscribe
+        return Unsubscribe(listeners, listener)
 
     def on_all_events(  # pylint: disable=invalid-name
         self, callback: Callable, with_context: bool = False
@@ -73,12 +83,7 @@ class EventBase:
         listener = EventListener(callback=callback, with_context=with_context)
         self._global_listeners.append(listener)
 
-        def unsubscribe() -> None:
-            """Unsubscribe listeners."""
-            if listener in self._global_listeners:
-                self._global_listeners.remove(listener)
-
-        return unsubscribe
+        return Unsubscribe(self._global_listeners, listener)
 
     def once(
         self, event_name: str, callback: Callable, with_context: bool = False
