@@ -871,6 +871,30 @@ async def test_startup_failure_transient_error(error):
             await app.startup()
 
 
+@pytest.mark.parametrize("step", ["connect", "initialize"])
+async def test_startup_cancelled(step):
+    """The radio is disconnected when the startup is cancelled."""
+    app = make_app({conf.CONF_NWK_BACKUP_ENABLED: False})
+    waiting = asyncio.Event()
+
+    async def never_finishes(*args, **kwargs):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    with (
+        patch.object(app, step, side_effect=never_finishes),
+        patch.object(app, "disconnect") as disconnect,
+    ):
+        task = asyncio.create_task(app.startup())
+        await waiting.wait()
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert disconnect.await_count == 1
+
+
 @patch("zigpy.backups.BackupManager.from_network_state")
 @patch("zigpy.backups.BackupManager.most_recent_backup")
 async def test_initialize_compatible_backup(

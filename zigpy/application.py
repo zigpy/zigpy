@@ -349,7 +349,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         try:
             await self.connect()
             await self.initialize(auto_form=auto_form)
-        except Exception as e:  # noqa: BLE001
+        except (Exception, asyncio.CancelledError) as e:
             await self.shutdown(db=False)
 
             if isinstance(e, ConnectionError) or (
