@@ -1313,6 +1313,10 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
     async def _load_routes(self) -> None:
         async with self.execute(f"SELECT * FROM routes{DB_V}") as cursor:
             async for ieee, *fields in cursor:
+                # Without a foreign key, the routes of removed devices are still there
+                if ieee not in self._application.devices:
+                    continue
+
                 route = zdo_t.Route(*fields)
                 self._application.topology.routes[ieee].append(route)
 
