@@ -216,6 +216,12 @@ class Topology(zigpy.util.ListenableMixin):
             self.listener_event("routes_updated", device.ieee, self.routes[device.ieee])
 
         LOGGER.debug("Finished scanning neighbors for all devices")
+
+        # The tables of removed devices are never scanned again and list old addresses
+        for tables in (self.neighbors, self.routes):
+            for ieee in tables.keys() - self._app.devices.keys():
+                del tables[ieee]
+
         await self._find_unknown_devices(neighbors=self.neighbors, routes=self.routes)
 
     async def _find_unknown_devices(
