@@ -425,11 +425,13 @@ async def test_scan_start_concurrent(mock_scan, topology):
 @mock.patch("zigpy.topology.Topology.scan", side_effect=RuntimeError())
 async def test_periodic_scan_failure(mock_scan, topology):
     topology.start_periodic_scans(0.01)
-    await asyncio.sleep(0.1)
-    topology.stop_periodic_scans()
 
     # The loop continues after a failed scan
-    assert mock_scan.call_count > 1
+    async with asyncio.timeout(1):
+        while mock_scan.call_count < 2:
+            await asyncio.sleep(0.01)
+
+    topology.stop_periodic_scans()
 
 
 class ControlledScans:

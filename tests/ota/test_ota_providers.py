@@ -186,6 +186,14 @@ async def test_remote_z2m_provider():
 
         assert not obj
 
+    # The certificate is used to download the image as well
+    with aioresponses() as mock_http:
+        mock_http.get(meta.url, body=b"image")
+        assert await meta._fetch() == b"image"
+
+    [[request]] = mock_http.requests.values()
+    assert request.kwargs["ssl"] is meta.ssl_ctx
+
 
 async def test_tradfri_provider_dirigera():
     index_json = (FILES_DIR / "ikea_version_info_dirigera.json").read_text()
