@@ -18,6 +18,7 @@ import zigpy.endpoint
 from zigpy.profiles import zha as zha_profile
 import zigpy.types as t
 import zigpy.zcl
+from zigpy.zcl import ClusterType
 from zigpy.zcl.clusters.general import Basic
 from zigpy.zcl.clusters.smartenergy import Metering
 from zigpy.zcl.foundation import BaseAttributeDefs, Status, ZCLAttributeDef
@@ -523,6 +524,10 @@ async def test_migration_keeps_rows_of_every_table(app, tmp_path, version):
         "unsupported_attributes": "attributes_cache",
     }
     renamed_columns = {"cluster": "cluster_id", "attrid": "attr_id"}
+    cluster_types = {
+        "in_clusters": ClusterType.Server,
+        "out_clusters": ClusterType.Client,
+    }
 
     def get_columns(table: str) -> dict[str, str]:
         rows = conn.execute(f"PRAGMA table_info({table})")
@@ -574,9 +579,13 @@ async def test_migration_keeps_rows_of_every_table(app, tmp_path, version):
                 if renamed_columns.get(old, old) in get_columns(new_table)
             }
             old_rows = conn.execute(f"SELECT {', '.join(columns)} FROM {old_table}")
-            new_rows = conn.execute(
-                f"SELECT {', '.join(columns.values())} FROM {new_table}"
-            )
+            query = f"SELECT {', '.join(columns.values())} FROM {new_table}"
+
+            # The type is a column of the new table, not a table of its own
+            if name in cluster_types:
+                query += f" WHERE cluster_type = {cluster_types[name]:d}"
+
+            new_rows = conn.execute(query)
 
             assert set(old_rows) <= set(new_rows), old_table
 
