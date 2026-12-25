@@ -86,32 +86,6 @@ class ListenableMixin:
                 )
         return result
 
-    async def async_event(self, method_name: str, *args) -> list[typing.Any]:
-        tasks = []
-        for listener, include_context in tuple(self._listeners.values()):
-            method = getattr(listener, method_name, None)
-
-            if method is None:
-                continue
-
-            if include_context:
-                tasks.append(method(self, *args))
-            else:
-                tasks.append(method(*args))
-
-        results = []
-        for result in await asyncio.gather(*tasks, return_exceptions=True):
-            if isinstance(result, Exception):
-                LOGGER.debug(
-                    "Error calling listener %r with args %r",
-                    method,
-                    args,
-                    exc_info=result,
-                )
-            else:
-                results.append(result)
-        return results
-
 
 class LocalLogMixin:
     @abc.abstractmethod
@@ -351,29 +325,6 @@ def deprecated(message: str) -> typing.Callable[[typing.Callable], typing.Callab
         return replacement
 
     return decorator
-
-
-def deprecated_attrs(
-    mapping: dict[str, typing.Any],
-) -> typing.Callable[[str], typing.Any]:
-    """Create a module-level `__getattr__` function that remaps deprecated objects."""
-
-    def __getattr__(name: str) -> typing.Any:
-        if name not in mapping:
-            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-        replacement = mapping[name]
-
-        warnings.warn(
-            (
-                f"`{__name__}.{name}` has been renamed to"
-                f" `{__name__}.{replacement.__name__}`"
-            ),
-            DeprecationWarning,
-        )
-        return replacement
-
-    return __getattr__
 
 
 def pick_optimal_channel(
