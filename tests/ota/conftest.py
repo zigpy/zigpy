@@ -67,6 +67,11 @@ def download_external_files(tmp_path_factory) -> None:
                 (FILES_DIR / "external" / path).read_bytes(), obj["checksum"]
             )
         }
+
+        # If the download fails, tests must not use a file with a wrong checksum
+        for path in missing:
+            (FILES_DIR / "external" / path).unlink(missing_ok=True)
+
         asyncio.run(download_all(missing))
 
 
