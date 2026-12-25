@@ -349,7 +349,7 @@ SCHEMA_OTA_DEPRECATED = {
     vol.Optional(CONF_OTA_Z2M_REMOTE_INDEX): vol.All(
         cv_deprecated(
             "The `z2m_index` key is deprecated, migrate your configuration"
-            " to the `extra_providers` list instead: `extra_providers: [{'type': 'z2m'}]"
+            " to the `extra_providers` list instead: `extra_providers: [{'type': 'z2m'}]`"
         ),
         vol.Any(
             cv_boolean,
@@ -362,7 +362,7 @@ SCHEMA_OTA_DEPRECATED = {
         cv_deprecated(
             "The `advanced_ota_dir` key is deprecated, migrate your configuration"
             " to the `extra_providers` list instead: `extra_providers: [{'type': 'advanced',"
-            " 'warning': 'I understand ...'}]"
+            " 'path': '/path/to/folder', 'warning': 'I understand ...'}]`"
         ),
         cv_folder,
     ),
@@ -371,15 +371,15 @@ SCHEMA_OTA_DEPRECATED = {
         cv_deprecated(
             "The `allow_advanced_ota_dir` key is deprecated, migrate your configuration"
             " to the `extra_providers` list instead: `extra_providers: [{'type': 'advanced',"
-            " 'warning': 'I understand ...'}]"
+            " 'path': '/path/to/folder', 'warning': 'I understand ...'}]`"
         ),
         vol.Equal(CONF_OTA_ALLOW_ADVANCED_DIR_STRING),
     ),
     vol.Optional(CONF_OTA_REMOTE_PROVIDERS): vol.All(
         cv_deprecated(
             "The `remote_providers` key is deprecated, migrate your configuration"
-            " to the `extra_providers` list instead: `extra_providers: [{'type': 'remote',"
-            " 'url': 'https://example.com'}]`"
+            " to the `extra_providers` list instead: `extra_providers: [{'type':"
+            " 'zigpy_remote', 'url': 'https://example.com'}]`"
         ),
         [SCHEMA_OTA_PROVIDER_REMOTE],
     ),
@@ -388,7 +388,7 @@ SCHEMA_OTA_DEPRECATED = {
     ),
     vol.Optional(CONF_OTA_DIR): vol.All(
         cv_deprecated(
-            "`otau_dir` has been removed, use the `z2m` or `zigpy` providers instead"
+            "`otau_dir` has been removed, use the `z2m` or `zigpy_ota` providers instead"
         )
     ),
     vol.Optional(CONF_OTA_IKEA_URL): vol.All(

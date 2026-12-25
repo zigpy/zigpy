@@ -461,17 +461,21 @@ async def test_ledvance_provider():
         assert not obj
 
 
-async def test_sonoff_provider():
+@pytest.mark.parametrize(
+    ("config", "index_url"),
+    [
+        ({}, "https://zigbee-ota.sonoff.tech/releases/upgrade.json"),
+        ({"url": "https://example.org/sonoff.json"}, "https://example.org/sonoff.json"),
+    ],
+)
+async def test_sonoff_provider(config: dict[str, str], index_url: str):
     index_json = (FILES_DIR / "sonoff_upgrade.json").read_text()
     index_obj = json.loads(index_json)
 
-    provider = providers.Sonoff()
+    provider = providers.Sonoff(**config)
 
     with aioresponses() as mock_http:
-        mock_http.get(
-            "https://zigbee-ota.sonoff.tech/releases/upgrade.json",
-            body=index_json,
-        )
+        mock_http.get(index_url, body=index_json)
 
         index = await provider.load_index()
 
