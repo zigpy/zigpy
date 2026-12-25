@@ -612,16 +612,17 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
     def _emit_attribute_event(
         self,
         event_cls: type[AttributeEvent],
-        attr: foundation.ZCLAttributeDef | int,
+        attr_def: foundation.ZCLAttributeDef | None,
         manufacturer_code: int | None,
         **kwargs: Any,
     ) -> None:
-        """Emit an event for an attribute, or for the ID of an undefined attribute."""
-        attr_name: str | None = None
+        """Emit an event for an attribute.
 
-        if isinstance(attr, foundation.ZCLAttributeDef):
-            attr_name = attr.name
-            attr = attr.id
+        If the cluster does not define the attribute, `attr_def` is None and the caller
+        passes `attribute_id` instead.
+        """
+        if attr_def is not None:
+            kwargs["attribute_id"] = attr_def.id
 
         self.emit(
             event_cls.event_type,
@@ -630,8 +631,7 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                 endpoint_id=self.endpoint.endpoint_id,
                 cluster_type=self._type,
                 cluster_id=self.cluster_id,
-                attribute_name=attr_name,
-                attribute_id=attr,
+                attribute_name=attr_def.name if attr_def is not None else None,
                 manufacturer_code=manufacturer_code,
                 **kwargs,
             ),
@@ -1088,8 +1088,9 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
 
                     self._emit_attribute_event(
                         AttributeReportedEvent,
-                        attr.attrid,
+                        None,
                         hdr.manufacturer,
+                        attribute_id=attr.attrid,
                         raw_value=value,
                         data_type=attr.value.type,
                         value=value,
@@ -1615,7 +1616,11 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
 
                 if not suppressed:
                     self._emit_attribute_event(
-                        AttributeUpdatedEvent, attrid, None, value=value
+                        AttributeUpdatedEvent,
+                        None,
+                        None,
+                        attribute_id=attrid,
+                        value=value,
                     )
 
                     # Legacy `listener_event`, will be removed in the near future
