@@ -1262,9 +1262,17 @@ async def test_appdb_attribute_clear(tmp_path):
     ep.device_type = profiles.zha.DeviceType.PUMP
 
     basic = ep.add_input_cluster(Basic.cluster_id)
+
+    ep2 = dev.add_endpoint(2)
+    ep2.status = zigpy.endpoint.Status.ZDO_INIT
+    ep2.profile_id = 260
+    ep2.device_type = profiles.zha.DeviceType.PUMP
+    basic2 = ep2.add_input_cluster(Basic.cluster_id)
     app.device_initialized(dev)
 
     basic.update_attribute(Basic.AttributeDefs.zcl_version.id, 0x12)
+    basic.update_attribute(Basic.AttributeDefs.app_version.id, 0x34)
+    basic2.update_attribute(Basic.AttributeDefs.zcl_version.id, 0x56)
 
     await app.shutdown()
 
@@ -1289,6 +1297,10 @@ async def test_appdb_attribute_clear(tmp_path):
     app3 = await make_app_with_db(db)
     dev3 = app3.get_device(ieee=dev.ieee)
     assert Basic.AttributeDefs.zcl_version.id not in dev3.endpoints[1].basic._attr_cache
+
+    # Neither the other attributes of the cluster nor the other endpoint are affected
+    assert dev3.endpoints[1].basic.get(Basic.AttributeDefs.app_version.id) == 0x34
+    assert dev3.endpoints[2].basic.get(Basic.AttributeDefs.zcl_version.id) == 0x56
     await app3.shutdown()
 
 

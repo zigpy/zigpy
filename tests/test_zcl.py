@@ -766,12 +766,9 @@ async def test_unbind(cluster):
     assert result is cluster._endpoint.device.zdo.unbind.return_value
 
 
-async def test_configure_reporting(cluster):
-    await cluster.configure_reporting(0, 10, 20, 1)
-
-
-async def test_configure_reporting_named(cluster):
-    await cluster.configure_reporting("zcl_version", 10, 20, 1)
+@pytest.mark.parametrize("attribute", [0, "zcl_version"])
+async def test_configure_reporting(cluster, attribute):
+    await cluster.configure_reporting(attribute, 10, 20, 1)
     assert cluster._endpoint.request.call_count == 1
 
 
@@ -811,22 +808,29 @@ async def test_configure_reporting_manuf():
 
 
 @pytest.mark.parametrize(
-    ("cluster_id", "attr", "data_type"),
+    ("cluster_id", "attr", "data_type", "change"),
     [
-        (0, "zcl_version", 0x20),
-        (0, "model", 0x42),
-        (0, "device_enabled", 0x10),
-        (0, "alarm_mask", 0x18),
-        (0x0202, "fan_mode", 0x30),
-        (0x0702, "summation_formatting", 0x18),
+        (0, "zcl_version", 0x20, b"\xaa"),
+        (0x0702, "current_summ_delivered", 0x25, b"\xaa\x00\x00\x00\x00\x00"),
+        # The reportable change is omitted for discrete types
+        (0, "model", 0x42, b""),
+        (0, "device_enabled", 0x10, b""),
+        (0, "alarm_mask", 0x18, b""),
+        (0x0202, "fan_mode", 0x30, b""),
+        (0x0702, "summation_formatting", 0x18, b""),
     ],
 )
-async def test_configure_reporting_types(cluster_id, attr, data_type, cluster_by_id):
+async def test_configure_reporting_types(
+    cluster_id, attr, data_type, change, cluster_by_id
+):
     cluster = cluster_by_id(cluster_id)
     await cluster.configure_reporting(attr, 0x1234, 0x2345, 0xAA)
     assert cluster._endpoint.reply.call_count == 0
     assert cluster._endpoint.request.call_count == 1
-    assert cluster.endpoint.request.mock_calls[0].kwargs["data"][6] == data_type
+    assert (
+        cluster.endpoint.request.mock_calls[0].kwargs["data"][6:]
+        == bytes([data_type]) + b"\x34\x12\x45\x23" + change
+    )
 
 
 async def test_command(cluster):
@@ -3424,6 +3428,14 @@ def test_manufacturer_id_override_manuf_specific_cluster(app_mock) -> None:
         (TestCluster.ServerCommandDefs.test_cmd5, None),
     ]:
         assert cluster._get_effective_manufacturer_code(definition) is expected
+
+        if isinstance(definition, foundation.ZCLCommandDef):
+            # Quirks that override `command` pass `None` for an unset manufacturer code
+            for kwargs in ({}, {"manufacturer": None}):
+                with patch.object(cluster, "request", MagicMock()) as mock_request:
+                    cluster.command(definition.id, **kwargs)
+
+                assert mock_request.mock_calls[0].kwargs["manufacturer"] is expected
 
 
 def test_manufacturer_id_override_extended_zcl_cluster(app_mock) -> None:
