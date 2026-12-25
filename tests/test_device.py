@@ -92,6 +92,34 @@ async def test_initialize(monkeypatch, dev):
     assert dev._application.device_initialized.call_count == 3
 
 
+async def test_schedule_initialize_restarts(dev):
+    """Only one initialization runs at a time, a new one replaces it."""
+    running = 0
+
+    async def initialize():
+        nonlocal running
+        running += 1
+
+        try:
+            await asyncio.Event().wait()
+        finally:
+            running -= 1
+
+    with patch.object(dev, "initialize", initialize):
+        first = dev.schedule_initialize()
+        await asyncio.sleep(0)
+        second = dev.schedule_initialize()
+        await asyncio.sleep(0)
+
+        assert first.cancelled()
+        assert not second.done()
+        assert running == 1
+
+        dev.cancel_initialization()
+        await asyncio.sleep(0)
+        assert running == 0
+
+
 async def test_initialize_read_ota(
     app: zigpy.application.ControllerApplication,
 ) -> None:
@@ -631,6 +659,41 @@ async def test_cluster_request_aps_encryption(
     packet = app_mock.send_packet.mock_calls[0].args[0]
     assert packet.cluster_id == cluster.cluster_id
     assert (t.TransmitOptions.APS_Encryption in packet.tx_options) == encrypted
+
+
+@pytest.mark.parametrize("method", ["request", "reply"])
+@pytest.mark.parametrize(
+    ("node_desc", "extended_timeout"),
+    [
+        # Without a node descriptor, the device may be asleep
+        (None, True),
+        (make_node_desc(logical_type=zdo_t.LogicalType.EndDevice), True),
+        (make_node_desc(logical_type=zdo_t.LogicalType.Router), False),
+    ],
+)
+async def test_request_options(dev, method, node_desc, extended_timeout) -> None:
+    """The options of a request or reply reach the application."""
+    dev.node_desc = node_desc
+    ep = dev.add_endpoint(1)
+    ep.profile_id = zha.PROFILE_ID
+
+    options = {
+        "expect_reply": False,
+        "use_ieee": True,
+        "ask_for_ack": False,
+        "priority": t.PacketPriority.HIGH,
+        "aps_encryption": True,
+    }
+
+    with patch.object(dev._application, "request", AsyncMock()) as request:
+        await getattr(ep, method)(
+            cluster=OnOff.cluster_id, sequence=1, data=b"\x01\x01\x02", **options
+        )
+
+    assert request.await_count == 1
+    kwargs = request.mock_calls[0].kwargs
+    assert options.items() <= kwargs.items()
+    assert kwargs["extended_timeout"] == extended_timeout
 
 
 async def test_update_device_firmware_no_ota_cluster(dev):
@@ -1669,6 +1732,10 @@ async def test_duplicate_request_sending(dev: device.Device) -> None:
     assert isinstance(errors[256], zigpy.exceptions.ControllerException)
     assert str(errors[256]).startswith("Duplicate request key: ")
 
+    # Sequence numbers can be used again once their requests are done
+    with pytest.raises(asyncio.TimeoutError):
+        await dev.endpoints[1].basic.reset_fact_default()
+
 
 async def test_duplicate_request_matching(dev: device.Device, caplog) -> None:
     """Test that a device handles duplicate packets matching the same request."""
@@ -1723,6 +1790,9 @@ async def test_duplicate_request_matching(dev: device.Device, caplog) -> None:
         await dev.endpoints[1].basic.reset_fact_default()
 
     assert "probably duplicate response" in caplog.text
+
+    # The sequence number can be used again
+    assert not dev._requests
 
 
 @pytest.mark.parametrize("cluster_type", [ClusterType.Server, ClusterType.Client])

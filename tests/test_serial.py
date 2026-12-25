@@ -128,7 +128,15 @@ async def test_serial_protocol() -> None:
     protocol.data_received(b"world")
     assert protocol._buffer == b"Hello world"
 
-    # Close the transport
-    asyncio.get_event_loop().call_soon(protocol.connection_lost, None)
-    await protocol.disconnect()
+    # Disconnecting finishes only once the port is really closed
+    disconnect = asyncio.create_task(protocol.disconnect())
+    await asyncio.sleep(0.01)
     assert transport.close.mock_calls == [call()]
+    assert not disconnect.done()
+
+    protocol.connection_lost(None)
+    await asyncio.wait_for(disconnect, timeout=1)
+    assert transport.close.mock_calls == [call()]
+
+    # There is nothing to wait for without a connection
+    await asyncio.wait_for(SampleSerialProtocol().disconnect(), timeout=1)
