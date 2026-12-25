@@ -410,6 +410,7 @@ class Inovelli(StubOtaProvider):
 class Sonoff(BaseOtaProvider):
     NAME = "sonoff"
     MANUFACTURER_IDS = (4742,)
+    DEFAULT_URL = "https://zigbee-ota.sonoff.tech/releases/upgrade.json"
 
     JSON_SCHEMA = json_schemas.SONOFF_SCHEMA
     VOL_SCHEMA = zigpy.config.SCHEMA_OTA_PROVIDER_URL
@@ -417,9 +418,7 @@ class Sonoff(BaseOtaProvider):
     async def _load_index(
         self, session: aiohttp.ClientSession
     ) -> typing.AsyncIterator[BaseOtaImageMetadata]:
-        async with session.get(
-            "https://zigbee-ota.sonoff.tech/releases/upgrade.json"
-        ) as rsp:
+        async with session.get(self.url) as rsp:
             fw_lst = await rsp.json()
 
         jsonschema.validate(fw_lst, self.JSON_SCHEMA)
