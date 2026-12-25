@@ -348,7 +348,7 @@ SCHEMA_OTA_DEPRECATED = {
     ),
     vol.Optional(CONF_OTA_Z2M_REMOTE_INDEX): vol.All(
         cv_deprecated(
-            "The `z2m_index` key is deprecated, migrate your configuration"
+            "The `z2m_remote_index` key is deprecated, migrate your configuration"
             " to the `extra_providers` list instead: `extra_providers: [{'type': 'z2m'}]`"
         ),
         vol.Any(
