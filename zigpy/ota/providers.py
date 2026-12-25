@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import datetime
 import hashlib
 import json
@@ -149,19 +148,12 @@ class LocalOtaImageMetadata(BaseOtaImageMetadata):
 
 @attrs.define(frozen=True, kw_only=True)
 class IkeaRemoteOtaImageMetadata(RemoteOtaImageMetadata):
-    ssl_ctx = dataclasses.field(default_factory=lambda: Tradfri.SSL_CTX)
-
-    async def _fetch(self) -> bytes:
-        async with aiohttp.ClientSession(raise_for_status=True) as req:
-            # Use IKEA's self-signed certificate
-            async with req.get(self.url, ssl=Tradfri.SSL_CTX) as rsp:
-                return await rsp.read()
+    # Use IKEA's self-signed certificate
+    ssl_ctx: ssl.SSLContext | None = attrs.field(factory=lambda: Tradfri.SSL_CTX)
 
 
 @attrs.define(frozen=True, kw_only=True)
 class SignedIkeaRemoteOtaImageMetadata(IkeaRemoteOtaImageMetadata):
-    ssl_ctx = dataclasses.field(default_factory=lambda: Tradfri.SSL_CTX)
-
     async def _validate(self, data: bytes) -> None:
         ota_offset = int.from_bytes(data[16:20], "little")
         ota_size = int.from_bytes(data[20:24], "little")
@@ -246,21 +238,23 @@ class BaseOtaProvider:
 
         raise NotImplementedError
 
+    def _identity(self) -> dict[str, typing.Any]:
+        """Arguments that distinguish providers of the same type from one another."""
+        return {"url": self.url, "manufacturer_ids": self.manufacturer_ids}
+
     def __eq__(self, other: object) -> bool:
-        if not isinstance(other, BaseOtaProvider):
+        # Providers of a different concrete type are never equal
+        if not isinstance(other, BaseOtaProvider) or type(self) is not type(other):
             return NotImplemented
 
-        # Providers of a different concrete type are never equal
-        if type(self) is not type(other):
-            return False
-
-        return self.url == other.url and self.manufacturer_ids == other.manufacturer_ids
+        return self._identity() == other._identity()
 
     def __hash__(self) -> int:
-        return hash((type(self), self.url, self.manufacturer_ids))
+        return hash((type(self), *self._identity().values()))
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(url={self.url!r}, manufacturer_ids={self.manufacturer_ids!r})"
+        args = ", ".join(f"{name}={arg!r}" for name, arg in self._identity().items())
+        return f"{type(self).__name__}({args})"
 
 
 @register_provider
@@ -499,20 +493,11 @@ class LocalZigpyProvider(BaseZigpyProvider):
         for img in self._load_zigpy_index(index, index_root=self.index_file.parent):
             yield img.replace(source=f"Local zigpy provider ({self.index_file})")
 
-    def __eq__(self, other: object) -> bool:
-        if (
-            not isinstance(other, self.__class__)
-            or super().__eq__(other) is NotImplemented
-        ):
-            return NotImplemented
-
-        return super().__eq__(other) and self.index_file == other.index_file
-
-    def __hash__(self) -> int:
-        return hash((type(self), self.index_file, self.manufacturer_ids))
-
-    def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(index_file={self.index_file!r}, manufacturer_ids={self.manufacturer_ids!r})"
+    def _identity(self) -> dict[str, typing.Any]:
+        return {
+            "index_file": self.index_file,
+            "manufacturer_ids": self.manufacturer_ids,
+        }
 
 
 @register_provider
@@ -525,8 +510,6 @@ class RemoteZigpyProvider(BaseZigpyProvider):
     ) -> typing.AsyncIterator[BaseOtaImageMetadata]:
         async with session.get(self.url) as rsp:
             fw_lst = await rsp.json(content_type=None)
-
-        jsonschema.validate(fw_lst, self.JSON_SCHEMA)
 
         for img in self._load_zigpy_index(fw_lst):
             yield img.replace(source=f"Remote zigpy provider ({self.url})")
@@ -594,20 +577,11 @@ class LocalZ2MProvider(BaseZ2MProvider):
         for img in self._load_z2m_index(index, index_root=self.index_file.parent):
             yield img.replace(source=f"Local Z2M provider ({self.index_file})")
 
-    def __eq__(self, other: object) -> bool:
-        if (
-            not isinstance(other, self.__class__)
-            or super().__eq__(other) is NotImplemented
-        ):
-            return NotImplemented
-
-        return super().__eq__(other) and self.index_file == other.index_file
-
-    def __hash__(self) -> int:
-        return hash((type(self), self.index_file, self.manufacturer_ids))
-
-    def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(index_file={self.index_file!r}, manufacturer_ids={self.manufacturer_ids!r})"
+    def _identity(self) -> dict[str, typing.Any]:
+        return {
+            "index_file": self.index_file,
+            "manufacturer_ids": self.manufacturer_ids,
+        }
 
 
 @register_provider
@@ -693,26 +667,16 @@ class ZigpyOtaProvider(BaseZigpyProvider):
         async with session.get(index_url) as rsp:
             fw_lst = await rsp.json(content_type=None)
 
-        jsonschema.validate(fw_lst, self.JSON_SCHEMA)
-
         for img in self._load_zigpy_index(fw_lst, ssl_ctx=self.SSL_CTX):
             channel_name = self.channel or "custom"
             yield img.replace(source=f"zigpy-ota provider ({channel_name} channel)")
 
-    def __eq__(self, other: object) -> bool:
-        if (
-            not isinstance(other, self.__class__)
-            or super().__eq__(other) is NotImplemented
-        ):
-            return NotImplemented
-
-        return super().__eq__(other) and self.channel == other.channel
-
-    def __hash__(self) -> int:
-        return hash((type(self), self.url, self.channel, self.manufacturer_ids))
-
-    def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(url={self.url!r}, channel={self.channel!r}, manufacturer_ids={self.manufacturer_ids!r})"
+    def _identity(self) -> dict[str, typing.Any]:
+        return {
+            "url": self.url,
+            "channel": self.channel,
+            "manufacturer_ids": self.manufacturer_ids,
+        }
 
 
 @register_provider
@@ -762,17 +726,5 @@ class AdvancedFileProvider(BaseOtaProvider):
                     source=f"Advanced file provider ({self.path})",
                 )
 
-    def __eq__(self, other: object) -> bool:
-        if (
-            not isinstance(other, self.__class__)
-            or super().__eq__(other) is NotImplemented
-        ):
-            return NotImplemented
-
-        return super().__eq__(other) and self.path == other.path
-
-    def __hash__(self) -> int:
-        return hash((type(self), self.path, self.manufacturer_ids))
-
-    def __repr__(self) -> str:
-        return f"{self.__class__.__name__}(path={self.path!r}, manufacturer_ids={self.manufacturer_ids!r})"
+    def _identity(self) -> dict[str, typing.Any]:
+        return {"path": self.path, "manufacturer_ids": self.manufacturer_ids}
