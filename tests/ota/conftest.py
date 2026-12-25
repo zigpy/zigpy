@@ -16,12 +16,40 @@ _LOGGER = logging.getLogger(__name__)
 FILES_DIR = pathlib.Path(__file__).parent / "files"
 
 
-async def download(url: str) -> bytes | None:
-    async with aiohttp.ClientSession(
-        timeout=aiohttp.ClientTimeout(total=10)
-    ) as session:
-        async with session.get(url, ssl=False, raise_for_status=True) as resp:
-            return await resp.read()
+def checksum_matches(data: bytes, checksum: str) -> bool:
+    algorithm, digest = checksum.split(":")
+    return hashlib.new(algorithm, data).hexdigest() == digest
+
+
+async def download(
+    session: aiohttp.ClientSession, path: pathlib.Path, urls: list[str], checksum: str
+) -> None:
+    """Download a file from the first URL that works."""
+    for url in urls:
+        try:
+            async with session.get(url, ssl=False, raise_for_status=True) as resp:
+                data = await resp.read()
+        except (TimeoutError, aiohttp.ClientError) as e:
+            _LOGGER.error("Failed to download %s: %r", url, e)
+            continue
+
+        if checksum_matches(data, checksum):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return
+
+        _LOGGER.error("Checksum of %s does not match", url)
+
+
+async def download_all(files: dict[str, dict]) -> None:
+    """Download files at the same time, to stay within the timeout of a test."""
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+        await asyncio.gather(
+            *(
+                download(session, FILES_DIR / "external" / path, **obj)
+                for path, obj in files.items()
+            )
+        )
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -30,23 +58,16 @@ def download_external_files(tmp_path_factory) -> None:
     lock_file = root_tmp_dir / "download.lock"
 
     with FileLock(lock_file):
-        urls = json.loads((FILES_DIR / "external/urls.json").read_text())
-
-        for path, obj in urls.items():
-            path = FILES_DIR / "external" / path
-            path.parent.mkdir(parents=True, exist_ok=True)
-
-            if not path.is_file():
-                try:
-                    data = asyncio.run(download(obj["url"]))
-                except (TimeoutError, aiohttp.ClientError) as e:
-                    _LOGGER.error("Failed to download %s: %s", obj["url"], e)
-                    continue
-                else:
-                    path.write_bytes(data)
-
-            algorithm, digest = obj["checksum"].split(":")
-            assert hashlib.new(algorithm, path.read_bytes()).hexdigest() == digest
+        files = json.loads((FILES_DIR / "external/urls.json").read_text())
+        missing = {
+            path: obj
+            for path, obj in files.items()
+            if not (FILES_DIR / "external" / path).is_file()
+            or not checksum_matches(
+                (FILES_DIR / "external" / path).read_bytes(), obj["checksum"]
+            )
+        }
+        asyncio.run(download_all(missing))
 
 
 @pytest.fixture
