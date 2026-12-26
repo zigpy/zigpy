@@ -105,6 +105,7 @@ async def test_broadcast(app):
     packet = app.send_packet.mock_calls[0].args[0]
     assert packet.dst.addr_mode == t.AddrMode.Broadcast
     assert packet.cluster_id == 0x0036
+    assert (packet.profile_id, packet.src_ep, packet.dst_ep) == (0, 0, 0)
 
 
 def _handle_match_desc(zdo_f, profile):
@@ -243,6 +244,28 @@ async def test_request_aps_encryption(zdo_f, aps_encryption):
 async def test_reply_aps_encryption(zdo_f, aps_encryption):
     await zdo_f.reply(0x8002, aps_encryption=aps_encryption)
     assert zdo_f.device.request.mock_calls[0].kwargs["aps_encryption"] is aps_encryption
+
+
+@pytest.mark.parametrize("command", ["NWK_addr_req", "NWK_addr_rsp"])
+async def test_command_options(zdo_f, command):
+    """The options of requests and replies are passed on."""
+    options = {
+        "expect_reply": command == "NWK_addr_rsp",  # not the default
+        "timeout": 12,
+        "use_ieee": True,
+        "ask_for_ack": False,
+        "priority": t.PacketPriority.HIGH,
+        "retries": 4,
+        "retry_delay": 0.5,
+    }
+    args = zdo_types.CLUSTERS[zdo_types.ZDOCmd[command]][1]
+    await getattr(zdo_f, command)(
+        *[arg.deserialize(bytes(8))[0] for arg in args], **options
+    )
+
+    [request] = zdo_f.device.request.mock_calls
+    assert request.kwargs == request.kwargs | options
+    assert request.kwargs["sequence"] == request.kwargs["data"][0]
 
 
 def test_get_attr_error(zdo_f):

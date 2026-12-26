@@ -145,6 +145,25 @@ def test_node_descriptor_props():
         assert getattr(nd, prop)
 
 
+@pytest.mark.parametrize(
+    ("prop", "flag"),
+    [
+        ("is_alternate_pan_coordinator", 0b00000001),
+        ("is_full_function_device", 0b00000010),
+        ("is_mains_powered", 0b00000100),
+        ("is_receiver_on_when_idle", 0b00001000),
+        ("is_security_capable", 0b01000000),
+        ("allocate_address", 0b10000000),
+    ],
+)
+def test_node_descriptor_capability_flags(prop, flag):
+    """Each property only depends on its own flag."""
+    assert getattr(types.NodeDescriptor(mac_capability_flags=flag), prop) is True
+    assert (
+        getattr(types.NodeDescriptor(mac_capability_flags=0xFF & ~flag), prop) is False
+    )
+
+
 def test_node_descriptor_logical_types():
     nd = types.NodeDescriptor()
     assert nd.is_coordinator is None
