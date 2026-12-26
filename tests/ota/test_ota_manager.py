@@ -329,7 +329,7 @@ async def test_ota_manager():
             assert cmd.image_type == FW_IMAGE.firmware.header.image_type
             assert cmd.file_version == FW_IMAGE.firmware.header.file_version
             assert cmd.current_time == 0
-            assert cmd.upgrade_time == 0
+            assert cmd.upgrade_time == 1
         elif isinstance(
             cmd,
             foundation.GENERAL_COMMANDS[
@@ -530,7 +530,7 @@ async def test_ota_manager_image_page():
             assert cmd.image_type == FW_IMAGE.firmware.header.image_type
             assert cmd.file_version == FW_IMAGE.firmware.header.file_version
             assert cmd.current_time == 0
-            assert cmd.upgrade_time == 0
+            assert cmd.upgrade_time == 1
         elif isinstance(
             cmd,
             foundation.GENERAL_COMMANDS[

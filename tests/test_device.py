@@ -842,7 +842,7 @@ async def test_update_device_firmware(monkeypatch, dev, caplog):
                 assert cmd.image_type == active_fw_image.firmware.header.image_type
                 assert cmd.file_version == active_fw_image.firmware.header.file_version
                 assert cmd.current_time == 0
-                assert cmd.upgrade_time == 0
+                assert cmd.upgrade_time == 1
             elif isinstance(
                 cmd,
                 foundation.GENERAL_COMMANDS[
@@ -1262,7 +1262,7 @@ async def test_update_legrand_device_firmware(monkeypatch, dev, caplog):
                 assert cmd.image_type == active_fw_image.firmware.header.image_type
                 assert cmd.file_version == active_fw_image.firmware.header.file_version
                 assert cmd.current_time == 0
-                assert cmd.upgrade_time == 0
+                assert cmd.upgrade_time == 1
             elif isinstance(
                 cmd,
                 foundation.GENERAL_COMMANDS[
