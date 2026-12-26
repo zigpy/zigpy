@@ -1696,6 +1696,17 @@ class ZigbeeDevice(BaseDevice):
 
         # Finally, pass it off to the cluster message handler. This will be removed.
         if zcl_cluster is not None:
+            # ZCL R8 2.5.12.2: only unicast commands get a Default Response
+            if packet.dst is not None and packet.dst.addr_mode in (
+                t.AddrMode.Group,
+                t.AddrMode.Broadcast,
+            ):
+                hdr = hdr.replace(
+                    frame_control=hdr.frame_control.replace(
+                        disable_default_response=True
+                    )
+                )
+
             zcl_cluster.handle_message(hdr, cmd)
         else:
             assert isinstance(endpoint, zdo.ZDO)
