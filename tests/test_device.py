@@ -1805,8 +1805,10 @@ async def test_zdo_request_reply(
     assert (packet.src_ep, packet.dst_ep, packet.profile_id) == (0, 0, 0)
     assert packet.cluster_id == rsp_command
     assert packet.tsn == 0xAB
-    # The fields for associated devices may follow
-    assert packet.data.serialize().startswith(b"\xab" + rsp_data)
+    rsp = packet.data.serialize()
+    assert rsp.startswith(b"\xab" + rsp_data)
+    # The fields for associated devices may follow, but there are none
+    assert not rsp.removeprefix(b"\xab" + rsp_data).strip(b"\x00")
     assert packet.priority == priority
 
 
