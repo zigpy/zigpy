@@ -4,6 +4,7 @@ import pytest
 
 from tests.conftest import make_app
 from zigpy.ota import OtaImageWithMetadata
+from zigpy.ota.providers import BaseOtaImageMetadata
 from zigpy.zcl.clusters.general import Ota
 
 
@@ -64,6 +65,48 @@ def test_metadata_specificity(image_with_metadata: OtaImageWithMetadata) -> None
         < replace_meta(max_current_file_version=None).specificity
         < image_with_metadata.specificity
     )
+
+
+@pytest.mark.parametrize(
+    ("more", "less"),
+    [
+        # Of the same version, an image of a trusted provider beats every other match
+        (
+            {"trusted": True},
+            {"manufacturer_names": ("a",), "model_names": ("b",), "image_type": 1},
+        ),
+        # The names of a device say more than its IDs, which are often reused
+        ({"model_names": ("b",)}, {"manufacturer_id": 1, "image_type": 1}),
+        ({"manufacturer_names": ("a",)}, {"manufacturer_id": 1, "image_type": 1}),
+        # The IDs say more than the versions
+        (
+            {"image_type": 1},
+            {"min_current_file_version": 1, "max_current_file_version": 1},
+        ),
+        (
+            {"manufacturer_id": 1},
+            {"min_current_file_version": 1, "max_current_file_version": 1},
+        ),
+        (
+            {"min_current_file_version": 1},
+            {"min_hardware_version": 1, "max_hardware_version": 1},
+        ),
+        (
+            {"max_current_file_version": 1},
+            {"min_hardware_version": 1, "max_hardware_version": 1},
+        ),
+        ({"min_hardware_version": 1}, {}),
+        ({"max_hardware_version": 1}, {}),
+    ],
+)
+def test_metadata_specificity_order(more: dict, less: dict) -> None:
+    """Images are ranked by how well their metadata identifies the device."""
+
+    def specificity(**kwargs) -> int:
+        metadata = BaseOtaImageMetadata(file_version=1, **kwargs)
+        return OtaImageWithMetadata(metadata=metadata, firmware=None).specificity
+
+    assert specificity(**more) > specificity(**less)
 
 
 async def test_metadata_compatibility(

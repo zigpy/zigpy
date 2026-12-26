@@ -220,6 +220,56 @@ async def test_scan_skips_gp_device(topology) -> None:
     assert gpd.ieee not in topology.routes
 
 
+async def test_scan_continues_after_skipped_devices(
+    topology, make_initialized_device
+) -> None:
+    """Devices that cannot be scanned do not keep the ones after them from it."""
+    app = topology._app
+    gpd = GreenPowerDevice(
+        app, application_id=ApplicationID.SrcID, src_id=SrcID(0x12345678)
+    )
+    app.devices[gpd.ieee] = gpd
+
+    end_device = make_initialized_device(app)
+    end_device.node_desc.logical_type = zdo_t.LogicalType.EndDevice
+
+    unsupported = make_initialized_device(app)
+    topology._neighbors_unsupported.add(unsupported.ieee)
+    topology._routes_unsupported.add(unsupported.ieee)
+
+    router = make_initialized_device(app)
+
+    with patch_device_tables(router, neighbors=[], routes=[]):
+        await topology.scan()
+
+        assert len(router.zdo.Mgmt_Lqi_req.mock_calls) == 1
+        assert len(router.zdo.Mgmt_Rtg_req.mock_calls) == 1
+
+
+async def test_scan_table_shrinks(topology, make_initialized_device) -> None:
+    """The scan ends if a device has fewer entries than it announced."""
+    dev = make_initialized_device(topology._app)
+    neighbor = make_neighbor(ieee=make_ieee(2), nwk=0x1234)
+
+    with patch_device_tables(dev, neighbors=[], routes=[]):
+        # Another request would raise `StopAsyncIteration`
+        dev.zdo.Mgmt_Lqi_req.side_effect = [
+            [
+                zdo_t.Status.SUCCESS,
+                zdo_t.Neighbors(Entries=5, StartIndex=i, NeighborTableList=entries),
+            ]
+            for i, entries in enumerate([[neighbor], []])
+        ]
+        await topology.scan()
+
+        assert dev.zdo.Mgmt_Lqi_req.mock_calls == [
+            mock.call(0, retries=2, retry_delay=1.0),
+            mock.call(1, retries=2, retry_delay=1.0),
+        ]
+
+    assert topology.neighbors[dev.ieee] == [neighbor]
+
+
 async def test_scan_explicit_device(topology, make_initialized_device) -> None:
     dev1 = make_initialized_device(topology._app)
     dev2 = make_initialized_device(topology._app)

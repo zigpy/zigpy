@@ -12,6 +12,8 @@ from zigpy import config
 import zigpy.device
 import zigpy.ota
 import zigpy.types as t
+from zigpy.zcl import foundation
+from zigpy.zcl.clusters.general import Ota
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -312,13 +314,47 @@ async def test_ota_broadcast_loop_check_failure() -> None:
     assert len(mock_check.mock_calls) >= 2
 
 
-async def test_ota_broadcast() -> None:
+@pytest.mark.parametrize(
+    ("num_devices", "jitter"),
+    [
+        (1, 100),
+        (15, 100),
+        # Only about 15 devices should answer at once
+        (30, 50),
+        (300, 5),
+    ],
+)
+async def test_ota_broadcast(num_devices: int, jitter: int) -> None:
     app = make_app({config.CONF_OTA: {config.CONF_OTA_ENABLED: True}})
 
     await app.startup()
     app.send_packet.reset_mock()
-    await app.ota.broadcast_notify()
+
+    with patch.dict(app.devices, dict.fromkeys(range(num_devices)), clear=True):
+        await app.ota.broadcast_notify()
+
     await app.shutdown()
 
     assert len(app.send_packet.mock_calls) == 1
-    assert app.send_packet.mock_calls[0].args[0].dst.addr_mode == t.AddrMode.Broadcast
+    packet = app.send_packet.mock_calls[0].args[0]
+    assert packet.src == t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000)
+    assert packet.dst == t.AddrModeAddress(
+        addr_mode=t.AddrMode.Broadcast, address=t.BroadcastAddress.ALL_DEVICES
+    )
+    assert packet.src_ep == 1
+    assert packet.dst_ep == 0xFF
+    assert packet.profile_id == 0x0104
+    assert packet.cluster_id == Ota.cluster_id
+    assert packet.tx_options == t.TransmitOptions.NONE
+
+    # Server to client, without a default response
+    hdr, data = foundation.ZCLHeader.deserialize(packet.data.serialize())
+    assert hdr.tsn == packet.tsn
+    assert hdr.frame_control.is_cluster
+    assert hdr.direction == foundation.Direction.Server_to_Client
+    assert hdr.frame_control.disable_default_response
+    assert hdr.command_id == Ota.ClientCommandDefs.image_notify.id
+
+    command, rest = Ota.ImageNotifyCommand.deserialize(data)
+    assert not rest
+    assert command.query_jitter == jitter
