@@ -697,6 +697,47 @@ async def test_check_all_devices_for_ota_tolerates_failure(query_cmd) -> None:
     assert len(events2) == 1
 
 
+async def test_check_all_devices_for_ota_device_joins_during_check(query_cmd) -> None:
+    """check_all_devices_for_ota keeps going when a device joins during the check."""
+    app = make_app({})
+
+    dev1 = add_initialized_device(
+        app, nwk=0x1234, ieee=zigpy.types.EUI64.convert("00:11:22:33:44:55:66:77")
+    )
+    cluster1 = dev1.endpoints[1].add_output_cluster(Ota.cluster_id)
+    cluster1.last_query_cmd = query_cmd
+
+    dev2 = add_initialized_device(
+        app, nwk=0x5678, ieee=zigpy.types.EUI64.convert("AA:BB:CC:DD:EE:FF:00:11")
+    )
+    cluster2 = dev2.endpoints[1].add_output_cluster(Ota.cluster_id)
+    cluster2.last_query_cmd = query_cmd
+
+    images_result = zigpy.ota.OtaImagesResult(upgrades=(), downgrades=())
+
+    async def get_ota_images(device, cmd):
+        # A new device joins while the images of the first one are being looked up
+        if device is dev1:
+            app.handle_join(
+                nwk=0x9ABC,
+                ieee=zigpy.types.EUI64.convert("01:02:03:04:05:06:07:08"),
+                parent_nwk=0x0000,
+            )
+
+        return images_result
+
+    app.ota.get_ota_images = AsyncMock(side_effect=get_ota_images)
+
+    events2 = []
+    cluster2.on_event(OtaImageAvailableEvent.event_type, events2.append)
+
+    with patch.object(zigpy.device.ZigbeeDevice, "schedule_initialize"):
+        await app.ota.check_all_devices_for_ota()
+
+    # The device after the one being checked when the new device joined is checked too
+    assert len(events2) == 1
+
+
 async def test_invalidate_provider_caches(query_cmd) -> None:
     """invalidate_provider_caches resets all provider index timestamps."""
     ota = zigpy.ota.OTA(config={config.CONF_OTA_ENABLED: False}, application=None)
