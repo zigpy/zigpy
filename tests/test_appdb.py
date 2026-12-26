@@ -2567,7 +2567,7 @@ async def test_device_signature_ignores_quirks(tmp_path) -> None:
 
 
 async def test_device_saved_again(tmp_path, make_initialized_device) -> None:
-    """Saving a device again replaces everything that was saved about it before."""
+    """Saving a device again updates every field that was saved before."""
     db = tmp_path / "test.db"
     app = await make_app_with_db(db)
 
@@ -2809,7 +2809,8 @@ async def test_inconsistent_database_is_logged(tmp_path, caplog) -> None:
     # Only check the tables, the device of the row cannot be loaded
     listener = await zigpy.appdb.PersistingListener.new(str(db), app2)
     await listener.shutdown()
-    assert "Zigbee database is corrupted, foreign key check failed" in caplog.text
+    [error] = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "foreign key check failed" in error.message
 
 
 @patch("zigpy.device.Device.schedule_initialize", new=mock_dev_init(True))

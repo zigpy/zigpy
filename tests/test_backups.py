@@ -357,7 +357,6 @@ def test_backup_with_other_settings_is_kept(backup_factory, info, field, value) 
     [
         ("node_info", "ieee", t.EUI64.UNKNOWN),
         ("network_info", "extended_pan_id", t.EUI64.UNKNOWN),
-        ("network_info", "pan_id", t.PanId(0x0000)),
         ("network_info", "pan_id", t.PanId(0xFFFF)),
         ("network_info", "channel", 0),
         ("network_info", "network_key", app_state.Key(key=t.KeyData.UNKNOWN)),

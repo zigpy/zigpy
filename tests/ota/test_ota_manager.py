@@ -445,7 +445,8 @@ async def test_ota_manager_forced_update() -> None:
             "query_next_image",
             "query_next_image_response",
             field_control=0,
-            current_file_version=0xFFFFFFFE,
+            # Newer than the version that a forced update offers
+            current_file_version=0xFFFFFFFF,
         )
         assert rsp.status == foundation.Status.SUCCESS
         assert rsp.file_version == 0xFFFFFFFE
