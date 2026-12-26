@@ -660,9 +660,10 @@ async def test_zigpy_ota_provider():
     )
     index_url = version_obj["schemas"]["zigpy_v2"]["url"]
 
+    # GitHub sends raw files as text
     with aioresponses() as mock_http:
-        mock_http.get(version_url, body=version_json, content_type="application/json")
-        mock_http.get(index_url, body=index_json, content_type="application/json")
+        mock_http.get(version_url, body=version_json, content_type="text/plain")
+        mock_http.get(index_url, body=index_json, content_type="text/plain")
 
         index = await provider.load_index()
 

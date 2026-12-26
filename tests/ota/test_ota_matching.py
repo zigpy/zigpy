@@ -274,6 +274,39 @@ async def test_ota_matching_ambiguous_specificity_tie_breaker(
     )
 
 
+async def test_ota_matching_order(query_cmd, ota_hdr) -> None:
+    """Newer images come first, however specific they are. Ambiguous ones are left out."""
+    device = make_device(model="device model", manufacturer_id=0x1234)
+    ota_hdr = ota_hdr.replace(image_size=56 + 2 + 4 + 10)
+
+    def make_metadata(file_version: int, data: bytes, **kwargs):
+        subelement = zigpy.ota.image.SubElement(tag_id=0x0000, data=data)
+        image = zigpy.ota.image.OTAImage(header=ota_hdr, subelements=[subelement])
+        return SelfContainedOtaImageMetadata(
+            file_version=file_version, test_data=image.serialize(), **kwargs
+        )
+
+    ota = zigpy.ota.OTA(config={config.CONF_OTA_ENABLED: False}, application=None)
+    ota.register_provider(
+        SelfContainedProvider(
+            [
+                make_metadata(8, b"Firmware 1", model_names=(device.model,)),
+                make_metadata(9, b"Firmware 2"),
+                make_metadata(12, b"Firmware 3", model_names=(device.model,)),
+                make_metadata(13, b"Firmware 4"),
+                make_metadata(13, b"Firmware 5"),
+                make_metadata(14, b"Firmware 6"),
+            ]
+        )
+    )
+
+    images = await ota.get_ota_images(
+        device, query_cmd.replace(current_file_version=10)
+    )
+    assert [image.version for image in images.upgrades] == [14, 12]
+    assert [image.version for image in images.downgrades] == [9, 8]
+
+
 async def test_ota_concurrent_fetching(query_cmd, ota_hdr) -> None:
     device = make_device(model="device model", manufacturer_id=0x1234)
 
