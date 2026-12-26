@@ -841,6 +841,27 @@ async def test_command_override_tsn(cluster):
     assert cluster._endpoint.request.mock_calls[0].kwargs["sequence"] == 22
 
 
+async def test_command_options(app_mock) -> None:
+    """The options of a command reach the device's request method."""
+    dev = add_initialized_device(app_mock, nwk=0x1234, ieee=make_ieee(1))
+    cluster = dev.endpoints[1].add_input_cluster(Basic.cluster_id)
+    options = {
+        "expect_reply": False,
+        "timeout": 12,
+        "use_ieee": True,
+        "ask_for_ack": False,
+        "priority": t.PacketPriority.HIGH,
+        "retries": 4,
+        "retry_delay": 0.5,
+    }
+
+    with patch.object(dev, "request", AsyncMock()) as mock_request:
+        await cluster.command(0x00, **options)
+
+    [request] = mock_request.mock_calls
+    assert request.kwargs == request.kwargs | options
+
+
 async def test_command_attr(cluster):
     await cluster.reset_fact_default()
     assert cluster._endpoint.request.call_count == 1
@@ -849,6 +870,17 @@ async def test_command_attr(cluster):
 async def test_client_command_attr(client_cluster):
     await client_cluster.query_specific_file_response(status=foundation.Status.SUCCESS)
     assert client_cluster._endpoint.reply.call_count == 1
+
+
+async def test_client_command_manufacturer(client_cluster):
+    """A client command is sent with the requested manufacturer code."""
+    await client_cluster.query_specific_file_response(
+        status=foundation.Status.SUCCESS, manufacturer=0x1234
+    )
+
+    [reply] = client_cluster._endpoint.reply.mock_calls
+    hdr, _ = foundation.ZCLHeader.deserialize(reply.kwargs["data"])
+    assert hdr.manufacturer == 0x1234
 
 
 async def test_command_invalid_attr(cluster):
@@ -1303,6 +1335,66 @@ def test_unsupported_attr_add_unknown_attribute(cluster):
 
     with pytest.raises(KeyError):
         cluster.add_unsupported_attribute(0xDEED)
+
+
+async def test_same_attribute_id_selected_by_manufacturer_code(app_mock) -> None:
+    """The manufacturer code selects one of two attributes with the same ID."""
+
+    class TestCluster(Basic):
+        _skip_registry = True
+
+        class AttributeDefs(Basic.AttributeDefs):
+            standard = foundation.ZCLAttributeDef(id=0xFF00, type=t.uint8_t)
+            manuf = foundation.ZCLAttributeDef(
+                id=0xFF00, type=t.uint8_t, manufacturer_code=0x1234
+            )
+            manuf_2 = foundation.ZCLAttributeDef(
+                id=0xFF01, type=t.uint8_t, manufacturer_code=0x1234
+            )
+
+    dev = add_initialized_device(app_mock, nwk=0x1234, ieee=make_ieee(1))
+    cluster = dev.endpoints[1].add_input_cluster(
+        TestCluster.cluster_id, TestCluster(dev.endpoints[1])
+    )
+
+    # The device leaves out the second attribute, so it is read again on its own
+    responses = [
+        b"\x1c\x34\x12\x01\x01\x00\xff\x00\x20\x0a",
+        b"\x1c\x34\x12\x01\x01\x01\xff\x00\x20\x0b",
+        b"\x1c\x34\x12\x01\x04\x00",
+    ]
+
+    with patch.object(
+        dev.endpoints[1],
+        "request",
+        AsyncMock(side_effect=[cluster.deserialize(rsp)[1] for rsp in responses]),
+    ) as request:
+        success, failure = await cluster.read_attributes(
+            [0xFF00, 0xFF01], manufacturer=0x1234, priority=t.PacketPriority.HIGH
+        )
+        await cluster.write_attributes(
+            {0xFF00: 12}, manufacturer=0x1234, priority=t.PacketPriority.HIGH
+        )
+
+    assert (success, failure) == ({0xFF00: 10, 0xFF01: 11}, {})
+
+    # Without the sequence numbers
+    requests = [c.kwargs["data"] for c in request.mock_calls]
+    assert [data[:3] + data[4:] for data in requests] == [
+        b"\x04\x34\x12" + b"\x00\x00\xff\x01\xff",
+        b"\x04\x34\x12" + b"\x00\x01\xff",
+        b"\x04\x34\x12" + b"\x02\x00\xff\x20\x0c",
+    ]
+    assert [c.kwargs["priority"] for c in request.mock_calls] == (
+        [t.PacketPriority.HIGH] * 3
+    )
+
+    assert cluster.get(TestCluster.AttributeDefs.manuf) == 12
+    assert cluster.get(TestCluster.AttributeDefs.standard) is None
+
+    cluster.add_unsupported_attribute(0xFF00, manufacturer_code=0x1234)
+    assert cluster.is_attribute_unsupported(TestCluster.AttributeDefs.manuf)
+    assert not cluster.is_attribute_unsupported(TestCluster.AttributeDefs.standard)
 
 
 def test_attr_cache_key_uses_effective_manufacturer_code():

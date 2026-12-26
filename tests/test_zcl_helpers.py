@@ -89,6 +89,20 @@ def test_cache_unsupported_attributes() -> None:
     assert not cache.is_unsupported(HelperCluster.AttributeDefs.attr2)
 
 
+def test_cache_clear() -> None:
+    """Nothing is left after clearing the cache."""
+    cache = HelperCluster(MagicMock(spec=zigpy.endpoint.Endpoint))._attr_cache
+    cache.set_value(HelperCluster.AttributeDefs.attr1, 1)
+    cache.mark_unsupported(HelperCluster.AttributeDefs.attr2)
+    cache.set_legacy_value(0x0099, 2)
+
+    cache.clear()
+
+    assert 0x0001 not in cache
+    assert not cache.is_unsupported(HelperCluster.AttributeDefs.attr2)
+    assert 0x0099 not in cache
+
+
 def test_cache_dict_interface() -> None:
     """Test dict-like interface."""
     endpoint = MagicMock(spec=zigpy.endpoint.Endpoint)
