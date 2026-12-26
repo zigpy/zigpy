@@ -93,7 +93,7 @@ async def test_initialize(monkeypatch, dev):
 
 
 async def test_schedule_initialize_restarts(dev):
-    """Only one initialization runs at a time, a new one replaces it."""
+    """A new initialization replaces the one that is running."""
     running = 0
 
     async def initialize():

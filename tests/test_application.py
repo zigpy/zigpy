@@ -423,7 +423,7 @@ async def test_register_endpoints():
     with patch.object(app, "add_endpoint") as add_endpoint:
         await app.register_endpoints()
 
-    descriptors = [c.args[0] for c in add_endpoint.mock_calls]
+    descriptors = [c.args[0] for c in add_endpoint.await_args_list]
     assert [d.endpoint for d in descriptors] == [1, 2, 242, 5]
     assert descriptors[-1] == zdo_t.SimpleDescriptor(**descriptor)
 
@@ -951,7 +951,10 @@ async def test_startup_not_formed_with_backup():
     ("ota", "broadcasts"), [(False, True), (True, False), (True, True)]
 )
 async def test_startup_periodic_tasks(backups, scans, ota, broadcasts):
-    """The periodic tasks are started as configured. Periods are in minutes."""
+    """The periodic tasks are started as configured.
+
+    The periods of backups and scans are in minutes, those of OTA checks in seconds.
+    """
     app = make_app(
         {
             conf.CONF_NWK_BACKUP_ENABLED: backups,
@@ -2081,7 +2084,7 @@ async def test_can_write_network_settings(app) -> None:
 
 
 async def test_shutdown_stops_tasks():
-    """Nothing keeps running after the shutdown and the radio is disconnected."""
+    """The shutdown cancels all tasks and then disconnects the radio."""
     app = make_app(
         {
             conf.CONF_WATCHDOG_ENABLED: True,
@@ -2105,12 +2108,17 @@ async def test_shutdown_stops_tasks():
     assert len(tasks) == 5
     assert app.green_power.is_commissioning
 
-    with patch.object(app, "disconnect") as disconnect:
+    running = tasks
+
+    async def disconnect():
+        nonlocal running
+        _, running = await asyncio.wait(tasks, timeout=1)
+
+    # The tasks were cancelled before, so they end while the radio disconnects
+    with patch.object(app, "disconnect", side_effect=disconnect) as mock_disconnect:
         await app.shutdown()
-        assert disconnect.await_count == 1
 
-    _, running = await asyncio.wait(tasks, timeout=1)
-
+    assert mock_disconnect.await_count == 1
     assert not running
     assert not app.green_power.is_commissioning
 
