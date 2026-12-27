@@ -502,3 +502,35 @@ async def test_stop_periodic_scans_during_scheduled_scan(topology):
             assert topology._scan_task.cancelled()
         finally:
             await scans.cleanup(topology)
+
+
+async def test_discover_unknown_device_timeout(
+    topology, make_initialized_device
+) -> None:
+    """A discovery broadcast that never completes must not wedge the scan."""
+    dev = make_initialized_device(topology._app)
+    discovered: list[t.NWK] = []
+
+    async def discover(nwk: t.NWK) -> None:
+        if nwk == 0xFF00:
+            # Simulate a radio library that never completes the send
+            await asyncio.sleep(3600)
+        discovered.append(nwk)
+
+    with (
+        mock.patch.object(
+            topology._app, "_discover_unknown_device", side_effect=discover
+        ),
+        mock.patch("zigpy.topology.DISCOVER_TIMEOUT", 0.01),
+    ):
+        await topology._find_unknown_devices(
+            neighbors={},
+            routes={
+                dev.ieee: [
+                    make_route(dest_nwk=0xFF00, next_hop=0xFF01),
+                ],
+            },
+        )
+
+    # The stuck device was skipped and the other one was still discovered
+    assert discovered == [0xFF01]
