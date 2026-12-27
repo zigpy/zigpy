@@ -1494,8 +1494,9 @@ class ZigbeeDevice(BaseDevice):
         try:
             return self._find_zcl_cluster_strict(hdr, packet)
         except KeyError:
-            # If the cluster is not found, try to find it with flipped direction. This
-            # will be removed in 2025.9.0.
+            # Some devices send frames with the wrong direction. If the cluster is not
+            # found, try to find it with the direction flipped. Matching such replies to
+            # their requests in `packet_received` depends on this.
             cluster = self._find_zcl_cluster_strict(
                 hdr.replace(
                     frame_control=hdr.frame_control.replace(
