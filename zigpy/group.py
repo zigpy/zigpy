@@ -140,18 +140,15 @@ class Groups(ListenableMixin, dict):
         self.listener_event("group_member_removed", group, ep)
 
     def pop(self, item, *args: Any) -> Group | None:
-        if isinstance(item, Group):
-            group = super().pop(item.group_id, *args)
-            if isinstance(group, Group):
-                for member in (*group.values(),):
-                    group.remove_member(member)
-                self.listener_event("group_removed", group)
-            return group
-        group = super().pop(item, *args)
+        group_id = item.group_id if isinstance(item, Group) else item
+        group = super().pop(group_id, *args)
+
         if isinstance(group, Group):
-            for member in (*group.values(),):
+            for member in list(group.values()):
                 group.remove_member(member)
-        self.listener_event("group_removed", group)
+
+            self.listener_event("group_removed", group)
+
         return group
 
     remove_group = pop

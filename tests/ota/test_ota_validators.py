@@ -220,23 +220,7 @@ def test_validate_ota_image_empty():
     assert validators.validate_ota_image(image) == ValidationResult.UNKNOWN
 
 
-def test_check_invalid_unknown():
+def test_validate_ota_image_unknown_type():
     image = mock.Mock()
 
     assert validators.validate_ota_image(image) == ValidationResult.UNKNOWN
-
-
-def test_check_invalid():
-    image = OTAImage()
-
-    with mock.patch("zigpy.ota.validators.validate_ota_image") as m:
-        m.side_effect = [ValidationResult.VALID]
-        assert not validators.check_invalid(image)
-
-    with mock.patch("zigpy.ota.validators.validate_ota_image") as m:
-        m.side_effect = [ValidationResult.UNKNOWN]
-        assert not validators.check_invalid(image)
-
-    with mock.patch("zigpy.ota.validators.validate_ota_image") as m:
-        m.side_effect = [ValidationError("error")]
-        assert validators.check_invalid(image)

@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import enum
-import logging
 import typing
 import zlib
 
 from zigpy.ota.image import BaseOTAImage, ElementTagId, OTAImage
 
 VALID_SILABS_CRC = 0x2144DF1C  # CRC32(anything | CRC32(anything)) == CRC32(0x00000000)
-LOGGER = logging.getLogger(__name__)
 
 
 class ValidationResult(enum.Enum):
@@ -141,15 +139,3 @@ def validate_ota_image(image: BaseOTAImage) -> ValidationResult:
         return ValidationResult.UNKNOWN
 
     return ValidationResult.VALID
-
-
-def check_invalid(image: BaseOTAImage) -> bool:
-    """Checks if an image is invalid or not. Unknown image types are considered valid."""
-
-    try:
-        validate_ota_image(image)
-    except ValidationError as e:
-        LOGGER.warning("Image %s is invalid: %s", image.header, e)
-        return True
-    else:
-        return False

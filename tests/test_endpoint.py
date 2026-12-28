@@ -428,7 +428,7 @@ async def test_add_to_group_no_groups(ep):
 
 @pytest.mark.parametrize(
     "status",
-    (s for s in ZCLStatus if s not in (ZCLStatus.SUCCESS, ZCLStatus.DUPLICATE_EXISTS)),
+    [s for s in ZCLStatus if s not in (ZCLStatus.SUCCESS, ZCLStatus.DUPLICATE_EXISTS)],
 )
 async def test_add_to_group_fail(ep, status):
     ep = _group_add_mock(ep, status=status)
