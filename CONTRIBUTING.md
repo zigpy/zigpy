@@ -33,11 +33,13 @@ Home Assistant can install the new release itself if you run its ZHA integration
 2. Edit `manifest.json` in the copied folder: add a version, for example `"version": "0.0.1"`, and the new release to the `requirements`, for example `"zigpy==2.5.2"`.
 3. Restart Home Assistant. Its log contains a warning that a custom integration `zha` was found.
 
+While the copy is in use, the logger of the integration is `custom_components.zha` instead of `homeassistant.components.zha`.
+
 To go back, delete the folder and restart. Also delete it before you update Home Assistant, because the copy only works with the version that it is from. The release you tested stays installed until the next update of Home Assistant.
 
 The add-on "Custom deps deployment" only works with Home Assistant 2026.10 and older.
 
-The same steps work for the radio libraries, for example with `"bellows==1.3.0"`.
+The same steps work for the radio libraries, for example with `"bellows==1.3.0"`. This can also install a newer release of zigpy.
 
 ### Troubleshooting 
 
@@ -117,6 +119,8 @@ This section is meant to describe the zigpy API (Application Programming Interfa
 * device_joined
 * device_left
 * device_reinterviewed
+* device_reinterview_failure
+* connection_lost
 
 #### Device
 

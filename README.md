@@ -19,7 +19,7 @@ The **[ZHA integration component for Home Assistant](https://www.home-assistant.
 
 zigpy have ability to download and perform Zigbee OTAU (Over-The-Air Updates) of Zigbee devices firmware. The Zigbee OTA update firmware image files should conform to standard Zigbee OTA format and OTA provider source URLs need to be published for public availability. Updates from a local OTA update directory also is also supported and can be used as an option for offline firmware updates if user provide correct Zigbee OTA formatted firmware files themselves.
 
-By default, zigpy downloads firmware from the [zigpy-ota](https://github.com/zigpy/zigpy-ota) repository, where manufacturers and users can submit it. The OTA providers of IKEA, Inovelli, LEDVANCE/OSRAM, Salus, SONOFF/ITEAD and ThirdReality can be enabled as well, and so can the [Zigbee2MQTT OTA repository](https://github.com/Koenkk/zigbee-OTA).
+By default, zigpy downloads firmware from the [zigpy-ota](https://github.com/zigpy/zigpy-ota) repository, where manufacturers and users can submit it, and directly from LEDVANCE/OSRAM and SONOFF/ITEAD. The OTA provider of IKEA and the [Zigbee2MQTT OTA repository](https://github.com/Koenkk/zigbee-OTA) can be enabled as well.
 
 ## How to install and test, report bugs, or contribute to this project
 
