@@ -27,23 +27,17 @@ Always be sure to first check if there is not already an existing issue posted w
 
 Testing a new release of the zigpy library before it is released in Home Assistant.
 
-If you are using Supervised Home Assistant (formerly known as the Hassio/Hass.io distro):
-- Add https://github.com/home-assistant/hassio-addons-development as "add-on" repository
-- Install "Custom deps deployment" addon
-- Update config like: 
-  ```
-  pypi:
-    - zigpy==0.20.0
-  apk: []
-  ```
-  where 0.20.0 is the new version
-- Start the addon
+Home Assistant can install the new release itself if you run its ZHA integration as a [custom integration](https://developers.home-assistant.io/docs/creating_integration_file_structure#where-home-assistant-looks-for-integrations). This works with every type of installation:
 
-If you are instead using some custom python installation of Home Assistant then do this:
-- Activate your python virtual env
-- Update package with ``pip``
-  ```
-  pip install zigpy==0.20.0
+1. Download the `.whl` file of your Home Assistant version from [PyPI](https://pypi.org/project/homeassistant/#history). It is a ZIP archive. Copy the folder `homeassistant/components/zha` in it to `custom_components/zha` in your configuration folder.
+2. Edit `manifest.json` in the copied folder: add a version, for example `"version": "0.0.1"`, and the new release to the `requirements`, for example `"zigpy==2.5.2"`.
+3. Restart Home Assistant. Its log contains a warning that a custom integration `zha` was found.
+
+To go back, delete the folder and restart. Also delete it before you update Home Assistant, because the copy only works with the version that it is from. The release you tested stays installed until the next update of Home Assistant.
+
+The add-on "Custom deps deployment" only works with Home Assistant 2026.10 and older.
+
+The same steps work for the radio libraries, for example with `"bellows==1.3.0"`.
 
 ### Troubleshooting 
 
@@ -72,8 +66,8 @@ To enable debugging in Home Assistant to get debug logs, either update logger co
 
 If you are looking to make a contribution as a developer to this project we suggest that you follow the steps in these guides:
 
-- https://github.com/firstcontributions/first-contributions/blob/master/README.md
-  - https://github.com/firstcontributions/first-contributions/blob/master/github-desktop-tutorial.md
+- https://github.com/firstcontributions/first-contributions
+  - https://github.com/firstcontributions/first-contributions/blob/main/docs/gui-tool-tutorials/github-desktop-tutorial.md
 
 Code changes or additions can then be submitted to this project on GitHub via pull requests:
 
@@ -84,7 +78,7 @@ In general when contributing code to this project it is encouraged that you try 
 
 - First [raise issues on GitHub](https://github.com/zigpy/zigpy/issues) before working on an enhancement to provide coordination with other contributors.
 - Try to keep each pull request short and only a single PR per enhancement as this makes tracking and reviewing easier.
-- All code is formatted with black. The check format script that runs in CI will ensure that code meets this requirement and that it is correctly formatted with black. Instructions for installing black in many editors can be found here: https://github.com/psf/black#editor-integration
+- All code is formatted and linted with [ruff](https://docs.astral.sh/ruff/). CI checks this. Instructions for [using ruff in many editors](https://docs.astral.sh/ruff/editors/) are in its documentation.
 - Ideally, you should aim to achieve full coverage of any code changes with tests.
 - Recommend read and follow [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html).
 - Recommend read and follow [Clifford Programming Style](http://www.clifford.at/style.html).
@@ -94,13 +88,6 @@ In general when contributing code to this project it is encouraged that you try 
 - All code for this project should aim to be licensed under [GNU GENERAL PUBLIC LICENSE Version 3](https://raw.githubusercontent.com/zigpy/zigpy/dev/LICENSE).
 
 ### Installation for use in a new project
-
-#### Prerequicites
-
-It is recommended that code is formatted with `black` and sorted with `isort`. The check format script that runs in CI will ensure that code meets this requirement and that it is correctly formatted with black. Instructions for installing black in many editors can be found here: https://github.com/psf/black#editor-integration
-
-- https://github.com/psf/black
-- https://github.com/PyCQA/isort
 
 #### Setup
 
@@ -112,7 +99,7 @@ source .venv/bin/activate
 pre-commit install        # install pre-commit as a Git hook
 ```
 
-At this point `ruff` will be run by the pre-commit hook, reformatting your code automatically to match the rest of the project.
+`ruff` will now be run by the pre-commit hook, reformatting your code automatically to match the rest of the project.
  
 ### Unit testing
 
@@ -129,16 +116,16 @@ This section is meant to describe the zigpy API (Application Programming Interfa
 * device_removed
 * device_joined
 * device_left
+* device_reinterviewed
 
 #### Device
 
-* node_descriptor_updated
 * device_init_failure
 * device_relays_updated
+* device_last_seen_updated
 
 #### Endpoint
 
-* unknown_cluster_message
 * member_added
 * member_removed
 
@@ -146,7 +133,7 @@ This section is meant to describe the zigpy API (Application Programming Interfa
 
 * group_added
 * group_member_added
-* group_removed
+* group_member_removed
 * group_removed
 
 #### ZCL Commands
@@ -178,11 +165,9 @@ Silicon Labs video series about core Zigbee Concepts: Architecture basics, MAC/P
 
 ### Zigbee specifications
 
-- [Zigbee PRO 2017 (R22) Protocol Specification](https://zigbeealliance.org/wp-content/uploads/2019/11/docs-05-3474-21-0csg-zigbee-specification.pdf)
-- [Zigbee Cluster Library (R8)](https://zigbeealliance.org/wp-content/uploads/2021/10/07-5123-08-Zigbee-Cluster-Library.pdf)
-- [Zigbee Base Device Behavior Specification (V1.0)](https://zigbeealliance.org/wp-content/uploads/zip/zigbee-base-device-behavior-bdb-v1-0.zip)
-- [Zigbee Lighting & Occupancy Device Specification (V1.0)](https://zigbeealliance.org/wp-content/uploads/2019/11/docs-15-0014-05-0plo-Lighting-OccupancyDevice-Specification-V1.0.pdf)
-- [Zigbee Primer](https://docs.smartthings.com/en/latest/device-type-developers-guide/zigbee-primer.html)
+- [Zigbee PRO 2023 (R23) Protocol Specification](https://csa-iot.org/wp-content/uploads/2023/04/05-3474-23-csg-zigbee-specification-compressed.pdf)
+- [Zigbee Cluster Library (R8)](https://csa-iot.org/wp-content/uploads/2022/01/07-5123-08-Zigbee-Cluster-Library-1.pdf)
+- [Base Device Behavior, Device Type Library, Green Power and other specifications](https://csa-iot.org/developer-resource/specifications-download-request/)
 
 ## Official release packages available via PyPI
 
@@ -244,10 +229,10 @@ ZHA deviation handling in Home Assistant relies on the third-party [ZHA Device H
 [zigpy-deconz-parser](https://github.com/zha-ng/zigpy-deconz-parser) allow you to parse Home Assistant's ZHA component debug log using `zigpy-deconz` library if you are using a deCONZ based adapter like ConBee or RaspBee.
 
 ### Zigbee for Domoticz Plugin
-[Zigbee for Domoticz Plugin](https://www.domoticz.com/wiki/ZigbeeForDomoticz) is and addon for [Domoticz home automation software](https://www.domoticz.com/) with hardware independent Zigbee Coordinator support achieved via dependency on [zigpy], with the exception of Zigate (which it still continues to manage and handle in native mode as this plugin was originally the mature "Zigate plugin" for Domoticz). Domoticz-Zigbee project available at https://github.com/zigbeefordomoticz/Domoticz-Zigbee and wiki at https://zigbeefordomoticz.github.io/wiki/
+[Zigbee for Domoticz Plugin](https://wiki.domoticz.com/ZigbeeForDomoticz) is and addon for [Domoticz home automation software](https://www.domoticz.com/) with hardware independent Zigbee Coordinator support achieved via dependency on [zigpy], with the exception of Zigate (which it still continues to manage and handle in native mode as this plugin was originally the mature "Zigate plugin" for Domoticz). Domoticz-Zigbee project available at https://github.com/zigbeefordomoticz/Domoticz-Zigbee and wiki at https://zigbeefordomoticz.github.io/wiki/
 
 ### Zigbee for Jeedom
-[Zigbee plugin for Jeedom](https://doc.jeedom.com/en_US/plugins/automation%20protocol/zigbee/) is and official addon for [Jeedom home automation software]([https://www.domoticz.com/](https://jeedom.com/en/)) which depends on [zigpy] for hardware independent Zigbee Coordinator support. While free and open source licensed the source code for this Zigbee plugin is currently not available for direct download on a public website, as instead independent developers and users of Jeedom can only download the code by installing Jeedom and [purchasing the plugin from their Jeedom online marketplace for around €6](https://market.jeedom.com/index.php?v=d&p=market_display&id=4050) (at least as it stands in May in 2022).
+The Zigbee plugin for Jeedom is an official addon for the [Jeedom home automation software](https://www.jeedom.com/) which depends on [zigpy] for hardware independent Zigbee Coordinator support. While free and open source licensed the source code for this Zigbee plugin is currently not available for direct download on a public website, as instead independent developers and users of Jeedom can only download the code by installing Jeedom and [purchasing the plugin from their Jeedom online marketplace for around €6](https://market.jeedom.com/index.php?v=d&p=market_display&id=4050) (at least as it stands in May in 2022).
 
 ### ZigCoHTTP
 [ZigCoHTTP](https://github.com/daniel17903/ZigCoHTTP) (unmaintained and now abandoned) was a stand-alone python application project that creates a Zigbee network using zigpy and bellows. Zigbee devices joining this network can be controlled via a HTTP API. It was developed for a Raspberry Pi using a [Matrix Creator Board](https://www.matrix.one/products/creator) but should also work with other computers with Silicon Labs Zigbee hardware, or with other Zigbee hardware if replace bellows with other radio library for zigpy.
