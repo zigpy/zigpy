@@ -418,6 +418,38 @@ def test_get_device_nwk_shared(app):
     assert app.get_device(nwk=0x1234) is first
 
 
+def test_get_device_nwk_changed(app):
+    """Test that a device isn't found by an address it no longer has."""
+    dev = app.add_device(make_ieee(1), 0x1234)
+    assert app.get_device(nwk=0x1234) is dev
+
+    dev.nwk = 0x5678
+    assert app.get_device(nwk=0x5678) is dev
+
+    with pytest.raises(KeyError):
+        app.get_device(nwk=0x1234)
+
+
+async def test_reinterview_nwk_shared(app):
+    """Test that a re-interviewed device gets its replies, not an older one."""
+    missing = add_initialized_device(app, nwk=0x1234, ieee=make_ieee(1))
+    dev = add_initialized_device(app, nwk=0x1234, ieee=make_ieee(2))
+    missing.last_seen = 1000
+    dev.last_seen = 2000
+
+    found = []
+
+    async def discover(shadow):
+        found.append(app.get_device(nwk=0x1234) is shadow)
+        raise DeliveryError("No reply")
+
+    with patch("zigpy.device.ZigbeeDevice._discover", discover):
+        await dev.reinterview()
+
+    assert found == [True]
+    assert app.get_device(nwk=0x1234) is dev
+
+
 def test_device_property(app):
     app.add_device(nwk=0x0000, ieee=NCP_IEEE)
     assert app._device is app.get_device(ieee=NCP_IEEE)
