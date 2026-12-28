@@ -49,6 +49,9 @@ from zigpy.zgp.types import (
 )
 from zigpy.zgp.util import derive_alias
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 IEEE = t.EUI64.convert("11:22:33:44:55:66:77:88")
 
 
@@ -650,6 +653,7 @@ async def test_send_gpdf_radio_cannot_send() -> None:
     assert len(app.send_packet.mock_calls) == 0
 
 
+@pytest.mark.looptime(False)  # Uses the frozen clock
 async def test_send_gpdf_expired(gp_app) -> None:
     """A GPDF with RxAfterTx is only replied to within gpDuplicateTimeout."""
     device = register_device(
