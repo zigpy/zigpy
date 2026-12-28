@@ -115,6 +115,7 @@ This section is meant to describe the zigpy API (Application Programming Interfa
 
 * raw_device_initialized
 * device_initialized
+* device_init_failure
 * device_removed
 * device_joined
 * device_left
@@ -124,27 +125,29 @@ This section is meant to describe the zigpy API (Application Programming Interfa
 
 #### Device
 
-* device_init_failure
 * device_relays_updated
 * device_last_seen_updated
 
-#### Endpoint
+#### Group
 
 * member_added
 * member_removed
 
-#### Group
+#### Groups
 
 * group_added
 * group_member_added
 * group_member_removed
 * group_removed
 
-#### ZCL Commands
+#### Cluster
 
 * cluster_command
 * general_command
 * attribute_updated
+
+#### ZDO
+
 * device_announce
 * permit_duration
 
