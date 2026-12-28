@@ -33,6 +33,7 @@ from .conftest import (
     NCP_IEEE,
     App,
     FeaturelessApp,
+    add_initialized_device,
     make_app,
     make_ieee,
     make_neighbor,
@@ -300,6 +301,36 @@ async def test_remove_tears_down_device_after_leave_response(app, ieee):
 
     # Cancelling the tracked initialize task did not blow up its done callback
     assert loop_errors == []
+
+
+async def test_remove_with_malformed_leave_response(app, ieee):
+    """The device is forgotten even if its response to the leave request is invalid."""
+    dev = add_initialized_device(app, nwk=0x9C52, ieee=ieee)
+
+    async def send_packet(packet):
+        app.packet_received(
+            t.ZigbeePacket(
+                src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+                src_ep=0,
+                dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+                dst_ep=0,
+                tsn=packet.tsn,
+                profile_id=0,
+                cluster_id=zdo_t.ZDOCmd.Mgmt_Leave_rsp,
+                # The status is missing
+                data=t.SerializableBytes(bytes([packet.tsn])),
+            )
+        )
+
+    app.send_packet = AsyncMock(side_effect=send_packet)
+
+    await app.remove(ieee)
+    for _i in range(1, 20):
+        await asyncio.sleep(0)
+
+    assert app.send_packet.await_count == 1
+    assert ieee not in app.devices
+    assert not dev._on_remove_callbacks
 
 
 async def test_remove_tears_down_replacement_device(app, ieee):
