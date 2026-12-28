@@ -17,6 +17,9 @@ import zigpy.types as t
 import zigpy.zdo.types as zdo_t
 from zigpy.zgp.types import ApplicationID, SrcID
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 
 @pytest.fixture(autouse=True)
 def remove_request_delay():

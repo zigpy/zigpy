@@ -45,6 +45,7 @@ testing = [
     "coveralls",
     "filelock",
     "freezegun",
+    "looptime>=0.9",
     "mypy==1.19.1",
     "pre-commit",
     "pytest",

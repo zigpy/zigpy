@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 import itertools
-import time
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import aiohttp
@@ -27,6 +26,9 @@ from zigpy.zcl import foundation
 from zigpy.zcl.clusters import Cluster
 from zigpy.zcl.clusters.general import Ota
 import zigpy.zdo.types as zdo_t
+
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
 
 
 def lcg(*, x: int = 0, a: int, c: int, m: int):
@@ -837,7 +839,7 @@ async def test_ota_manager_final_block_timeout(use_pages: bool) -> None:
 
             # The device never sends `upgrade_end`, it just goes silent
             if next_offset >= image_size:
-                final_block_sent_at = time.monotonic()
+                final_block_sent_at = asyncio.get_running_loop().time()
                 return
 
             # The manager sends the rest of the current page on its own
@@ -851,7 +853,7 @@ async def test_ota_manager_final_block_timeout(use_pages: bool) -> None:
     result = await update_firmware(dev, FW_IMAGE)
 
     assert final_block_sent_at is not None
-    elapsed = time.monotonic() - final_block_sent_at
+    elapsed = asyncio.get_running_loop().time() - final_block_sent_at
 
     assert result == foundation.Status.TIMEOUT
     assert 0.5 <= elapsed < 1.5
@@ -1296,13 +1298,13 @@ async def test_ota_manager_first_block_timeout() -> None:
 
     dev.ota_in_progress = True
 
-    start = time.monotonic()
+    start = asyncio.get_running_loop().time()
 
     async with asyncio.timeout(2):
         status = await update_firmware(dev, FW_IMAGE)
 
     assert status == foundation.Status.TIMEOUT
-    assert time.monotonic() - start >= 0.3
+    assert asyncio.get_running_loop().time() - start >= 0.3
     assert log == [
         "image_notify",
         "query_next_image",
@@ -1327,13 +1329,13 @@ async def test_ota_manager_first_block_timeout_requery() -> None:
 
     dev.ota_in_progress = True
 
-    start = time.monotonic()
+    start = asyncio.get_running_loop().time()
 
     async with asyncio.timeout(2):
         status = await update_firmware(dev, FW_IMAGE)
 
     assert status == foundation.Status.TIMEOUT
-    assert 0.3 <= time.monotonic() - start < 0.6
+    assert 0.3 <= asyncio.get_running_loop().time() - start < 0.6
     assert "image_block_response" not in " ".join(log)
 
 

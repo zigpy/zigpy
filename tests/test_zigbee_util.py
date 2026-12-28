@@ -12,6 +12,9 @@ from zigpy.types.named import EUI64, KeyData
 
 from .async_mock import AsyncMock, MagicMock, call, patch, sentinel
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 
 class Listenable(util.ListenableMixin):
     def __init__(self):
@@ -461,6 +464,7 @@ def test_relay_filtering(input_relays: list[int], expected_relays: list[int]):
     assert util.filter_relays(input_relays) == expected_relays
 
 
+@pytest.mark.looptime(False)  # Relies on the order of simultaneous timers
 async def test_combine_concurrent_calls():
     class TestFuncs:
         def __init__(self):

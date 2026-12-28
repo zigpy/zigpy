@@ -40,6 +40,9 @@ from .conftest import (
     make_node_desc,
 )
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 
 @pytest.fixture
 def ieee():
