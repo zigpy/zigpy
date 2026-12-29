@@ -52,6 +52,9 @@ LOGGER = logging.getLogger(__name__)
 # Minimum time between two leave requests sent to the same blocked device
 BLOCKED_DEVICE_LEAVE_INTERVAL = 30
 
+# Minimum time between two discovery requests for the same unknown NWK address
+UNKNOWN_DEVICE_DISCOVERY_INTERVAL = 30
+
 TRANSIENT_CONNECTION_ERRORS = {
     errno.ENETUNREACH,
 }
@@ -98,6 +101,10 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         # address request for every one of them
         self._blocked_device_nwks: dict[t.NWK, tuple[t.EUI64, float]] = {}
         self._blocked_device_last_leave: dict[t.EUI64, float] = {}
+        # Last time an IEEE address discovery was triggered for each unknown NWK
+        self._unknown_device_last_discovery: collections.OrderedDict[t.NWK, float] = (
+            collections.OrderedDict()
+        )
         self._dblistener = None
         self._groups = zigpy.group.Groups(self)
         self._send_sequence = 0
@@ -911,6 +918,9 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
             LOGGER.debug("Ignoring announcement of Green Power alias 0x%04X", nwk)
             return
 
+        # This address is now resolved (either known or tracked as blocked)
+        self._unknown_device_last_discovery.pop(nwk, None)
+
         if self._is_blocked(ieee):
             dev = self.devices.get(ieee)
 
@@ -1093,6 +1103,8 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         """Called when a device has left the network."""
         LOGGER.info("Device 0x%04x (%s) left the network", nwk, ieee)
 
+        self._unknown_device_last_discovery.pop(nwk, None)
+
         if self._is_blocked(ieee):
             # Its address is free again and may be given to another device
             self._forget_blocked_device_nwk(ieee)
@@ -1122,8 +1134,8 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
             device = self.get_device(nwk=nwk)
         except KeyError:
             LOGGER.warning("Received relays from an unknown device: %s", nwk)
-            self.create_task(
-                self._discover_unknown_device(nwk),
+            self._schedule_unknown_device_discovery(
+                nwk,
                 f"discover_unknown_device_from_relays-nwk={nwk!r}",
             )
         else:
@@ -1507,6 +1519,28 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
         return (zigpy.zcl.foundation.Status.SUCCESS, "")
 
+    def _schedule_unknown_device_discovery(self, nwk: t.NWK, name: str) -> None:
+        """Schedule IEEE address discovery for an unknown NWK, rate-limited per NWK."""
+        now = time.monotonic()
+        cutoff = now - UNKNOWN_DEVICE_DISCOVERY_INTERVAL
+
+        # Insertion order matches timestamp order: evict expired entries from the front
+        while self._unknown_device_last_discovery:
+            _, oldest_time = next(iter(self._unknown_device_last_discovery.items()))
+            if oldest_time > cutoff:
+                break
+            self._unknown_device_last_discovery.popitem(last=False)
+
+        if nwk in self._unknown_device_last_discovery:
+            LOGGER.debug(
+                "Skipping discovery for unknown device 0x%04x, already requested recently",
+                nwk,
+            )
+            return
+
+        self._unknown_device_last_discovery[nwk] = now
+        self.create_task(self._discover_unknown_device(nwk), name)
+
     async def _discover_unknown_device(self, nwk: t.NWK) -> None:
         """Discover the IEEE address of a device with an unknown NWK."""
 
@@ -1609,8 +1643,8 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
             if packet.src.addr_mode == t.AddrMode.NWK:
                 # Manually send a ZDO IEEE address request to discover the device
-                self.create_task(
-                    self._discover_unknown_device(packet.src.address),
+                self._schedule_unknown_device_discovery(
+                    typing.cast(t.NWK, packet.src.address),
                     f"discover_unknown_device_from_packet-nwk={packet.src.address!r}",
                 )
 
