@@ -22,6 +22,7 @@ from zigpy.exceptions import (
     TransientConnectionError,
 )
 import zigpy.ota
+import zigpy.state
 from zigpy.time import TimeSnapshot
 import zigpy.types as t
 from zigpy.zcl import clusters, foundation
@@ -102,9 +103,18 @@ async def test_permit_broadcast(app):
     # Two broadcasts: standard Mgmt_Permit_Joining_req plus the GP
     # ProxyCommissioningMode that opens the GP commissioning window.
     assert app.send_packet.call_count == 2
-    assert app.permit_ncp.call_count == 1
+    assert app.permit_ncp.await_args_list == [call(30)]
 
-    assert app.send_packet.mock_calls[0].args[0].dst.addr_mode == t.AddrMode.Broadcast
+    [packet] = [
+        c.args[0]
+        for c in app.send_packet.mock_calls
+        if c.args[0].cluster_id == zdo_t.ZDOCmd.Mgmt_Permit_Joining_req
+    ]
+    assert packet.dst.addr_mode == t.AddrMode.Broadcast
+    assert packet.dst.address == t.BroadcastAddress.ALL_ROUTERS_AND_COORDINATOR
+
+    # TSN, duration, TC significance
+    assert packet.data.serialize() == bytes([packet.tsn, 30, 0])
 
 
 async def test_handle_join_green_power_alias(app):
@@ -241,6 +251,31 @@ async def test_remove_without_node_desc(app, ieee):
         assert remove_device.await_count == 1
 
 
+@pytest.mark.parametrize("rejoin", [False, True])
+@pytest.mark.parametrize("remove_children", [False, True])
+async def test_remove_leave_options(
+    app, make_initialized_device, remove_children, rejoin
+):
+    """The options reach the device. Its parent is told whether it may rejoin."""
+    device = make_initialized_device(app)
+    device.node_desc.logical_type = zdo_t.LogicalType.EndDevice
+    parent = make_initialized_device(app)
+    app.topology.neighbors[parent.ieee] = [make_neighbor_from_device(device)]
+
+    with (
+        patch.object(device.zdo, "leave", AsyncMock()) as leave,
+        patch.object(parent.zdo, "Mgmt_Leave_req", AsyncMock()) as parent_leave,
+    ):
+        await app.remove(device.ieee, remove_children=remove_children, rejoin=rejoin)
+        await asyncio.gather(*app._tasks, *parent.zdo._tasks)
+
+    assert leave.mock_calls == [call(remove_children=remove_children, rejoin=rejoin)]
+
+    [(ieee, options)] = [c.args for c in parent_leave.await_args_list]
+    assert ieee == device.ieee
+    assert (parent.zdo.LeaveOptions.Rejoin in options) == rejoin
+
+
 async def test_remove_tears_down_device_after_leave_response(app, ieee):
     """The leave response of an uninitialized device must not restart initialization."""
     loop_errors = []
@@ -365,6 +400,32 @@ def test_get_device_missing(app, ieee):
 def test_device_property(app):
     app.add_device(nwk=0x0000, ieee=NCP_IEEE)
     assert app._device is app.get_device(ieee=NCP_IEEE)
+
+
+def test_get_sequence(app):
+    """Sequence numbers fit into a byte."""
+    sequence = [App.get_sequence(app) for _ in range(512)]
+    assert sequence == [*range(1, 256), 0] * 2
+
+
+async def test_register_endpoints():
+    """The configured endpoints are registered after the default ones."""
+    descriptor = {
+        "endpoint": 5,
+        "profile": 0x0104,
+        "device_type": 0x0051,
+        "device_version": 0,
+        "input_clusters": [0x0000],
+        "output_clusters": [0x0006],
+    }
+    app = make_app({conf.CONF_ADDITIONAL_ENDPOINTS: [descriptor]})
+
+    with patch.object(app, "add_endpoint") as add_endpoint:
+        await app.register_endpoints()
+
+    descriptors = [c.args[0] for c in add_endpoint.await_args_list]
+    assert [d.endpoint for d in descriptors] == [1, 2, 242, 5]
+    assert descriptors[-1] == zdo_t.SimpleDescriptor(**descriptor)
 
 
 def test_ieee(app):
@@ -591,11 +652,12 @@ async def test_device_join_rejoin(is_init_mock, group_scan_mock, init_mock, app,
 
 
 async def test_get_device(app):
-    """Test get_device."""
+    """The active coordinator is preferred over others loaded from the database."""
+
+    app.add_device(t.EUI64.convert("11:11:11:11:22:22:22:22"), 0x0000)
 
     await app.startup()
 
-    app.add_device(t.EUI64.convert("11:11:11:11:22:22:22:22"), 0x0000)
     dev_2 = app.add_device(app.state.node_info.ieee, 0x0000)
     app.add_device(t.EUI64.convert("11:11:11:11:22:22:22:33"), 0x0000)
 
@@ -660,6 +722,51 @@ async def test_form_network(app):
     )
 
     assert nwk_info1.channel in (11, 15, 20, 25)
+
+
+async def test_form_network_settings():
+    """Every configured setting is written to the radio, unchanged."""
+    app = make_app(
+        {
+            conf.CONF_NWK: {
+                conf.CONF_NWK_CHANNEL: 20,
+                conf.CONF_NWK_PAN_ID: 0x1234,
+                conf.CONF_NWK_EXTENDED_PAN_ID: "11:22:33:44:55:66:77:88",
+                conf.CONF_NWK_KEY: list(range(16)),
+                conf.CONF_NWK_KEY_SEQ: 3,
+                conf.CONF_NWK_TC_ADDRESS: "aa:bb:cc:dd:ee:ff:00:11",
+                conf.CONF_NWK_TC_LINK_KEY: list(range(16, 32)),
+                conf.CONF_NWK_UPDATE_ID: 5,
+            }
+        }
+    )
+
+    await app.form_network()
+
+    assert app.write_network_info.mock_calls == [
+        call(
+            network_info=zigpy.state.NetworkInfo(
+                extended_pan_id=t.ExtendedPanId.convert("11:22:33:44:55:66:77:88"),
+                pan_id=t.PanId(0x1234),
+                nwk_update_id=5,
+                nwk_manager_id=t.NWK(0x0000),
+                channel=20,
+                channel_mask=t.Channels.CHANNEL_20,
+                security_level=5,
+                network_key=zigpy.state.Key(key=t.KeyData(range(16)), seq=3),
+                tc_link_key=zigpy.state.Key(
+                    key=t.KeyData(range(16, 32)),
+                    partner_ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"),
+                ),
+                tx_power=conf.CONF_NWK_TX_POWER_SAFE,
+            ),
+            node_info=zigpy.state.NodeInfo(
+                nwk=t.NWK(0x0000),
+                ieee=t.EUI64.UNKNOWN,
+                logical_type=zdo_t.LogicalType.Coordinator,
+            ),
+        )
+    ]
 
 
 @pytest.mark.parametrize("app_cls", [App, FeaturelessApp])
@@ -741,8 +848,9 @@ async def test_startup_tx_power_config(
     assert tx_power == expected_tx_power
 
 
-@mock.patch("zigpy.util.pick_optimal_channel", mock.Mock(return_value=22))
-async def test_form_network_find_best_channel(app):
+@mock.patch("zigpy.util.pick_optimal_channel", return_value=22)
+async def test_form_network_find_best_channel(pick_optimal_channel):
+    app = make_app({conf.CONF_NWK: {conf.CONF_NWK_CHANNELS: [14, 22]}})
     orig_start_network = app.start_network
 
     async def start_network(*args, **kwargs):
@@ -766,11 +874,17 @@ async def test_form_network_find_best_channel(app):
 
     # A temporary network will be formed first
     nwk_info1 = write.mock_calls[0].kwargs["network_info"]
-    assert nwk_info1.channel == 11
+    assert nwk_info1.channel == 14
+    assert nwk_info1.stack_specific == {"form_quickly": True}
 
-    # Then, after the scan, a better channel is chosen
+    # Then, after the scan, a better channel is chosen from the configured ones
+    channels = t.Channels.from_channel_list([14, 22])
+    pick_optimal_channel.assert_called_once_with(
+        dict.fromkeys(range(11, 26 + 1), 80), channels=channels
+    )
     nwk_info2 = write.mock_calls[1].kwargs["network_info"]
     assert nwk_info2.channel == 22
+    assert nwk_info2.stack_specific == {}
 
     # Only a single backup will be present
     assert create_backup.await_count == 1
@@ -786,7 +900,7 @@ async def test_startup_formed():
 
     assert app.start_network.await_count == 1
     assert app.form_network.await_count == 0
-    assert app.permit.await_count == 1
+    assert app.permit.await_args_list == [call(0)]
 
 
 async def test_startup_not_formed():
@@ -831,22 +945,46 @@ async def test_startup_not_formed_with_backup():
     app.backups.restore_backup.assert_called_once_with(sentinel.NEW_BACKUP)
 
 
-async def test_startup_backup():
-    app = make_app({conf.CONF_NWK_BACKUP_ENABLED: True})
+@pytest.mark.parametrize("backups", [False, True])
+@pytest.mark.parametrize("scans", [False, True])
+@pytest.mark.parametrize(
+    ("ota", "broadcasts"), [(False, True), (True, False), (True, True)]
+)
+async def test_startup_periodic_tasks(backups, scans, ota, broadcasts):
+    """The periodic tasks are started as configured.
 
-    with patch("zigpy.backups.BackupManager.start_periodic_backups") as p:
+    The periods of backups and scans are in minutes, those of OTA checks in seconds.
+    """
+    app = make_app(
+        {
+            conf.CONF_NWK_BACKUP_ENABLED: backups,
+            conf.CONF_NWK_BACKUP_PERIOD: 10,
+            conf.CONF_TOPO_SCAN_ENABLED: scans,
+            conf.CONF_TOPO_SCAN_PERIOD: 20,
+            conf.CONF_OTA: {
+                conf.CONF_OTA_ENABLED: ota,
+                conf.CONF_OTA_PROVIDERS: [],
+                conf.CONF_OTA_BROADCAST_ENABLED: broadcasts,
+                conf.CONF_OTA_BROADCAST_INITIAL_DELAY: 30,
+                conf.CONF_OTA_BROADCAST_INTERVAL: 40,
+            },
+        }
+    )
+
+    with (
+        patch.object(app.backups, "start_periodic_backups") as start_backups,
+        patch.object(app.topology, "start_periodic_scans") as start_scans,
+        patch.object(app.ota, "start_periodic_broadcasts") as start_broadcasts,
+        patch.object(app.green_power, "startup") as start_green_power,
+    ):
         await app.startup()
 
-    p.assert_called_once()
-
-
-async def test_startup_no_backup():
-    app = make_app({conf.CONF_NWK_BACKUP_ENABLED: False})
-
-    with patch("zigpy.backups.BackupManager.start_periodic_backups") as p:
-        await app.startup()
-
-    p.assert_not_called()
+    assert start_backups.mock_calls == [call(period=600)] * backups
+    assert start_scans.mock_calls == [call(period=1200)] * scans
+    assert start_broadcasts.mock_calls == [call(initial_delay=30, interval=40)] * (
+        ota and broadcasts
+    )
+    assert start_green_power.await_count == 1
 
 
 def with_attributes(obj, **attrs):
@@ -1076,6 +1214,13 @@ async def test_request(app, device, packet):
         )
     )
     app.send_packet.reset_mock()
+
+    # Test the longer timeout for sleepy devices
+    await send_request(app, extended_timeout=True)
+
+    app.send_packet.assert_called_once_with(
+        packet.replace(extended_timeout=True, priority=t.PacketPriority.NORMAL)
+    )
 
 
 async def test_force_route_discovery(app, device, packet) -> None:
@@ -1567,11 +1712,18 @@ async def test_energy_scan_default(app):
     )
 
     results = await app.energy_scan(
-        channels=t.Channels.ALL_CHANNELS, duration_exp=2, count=1
+        channels=t.Channels.ALL_CHANNELS, duration_exp=2, count=3
     )
 
     assert len(results) == 16
     assert results == dict(zip(range(11, 26 + 1), raw_scan_results, strict=True))
+    assert coordinator.zdo.Mgmt_NWK_Update_req.mock_calls == [
+        call(
+            zdo_t.NwkUpdate(
+                ScanChannels=t.Channels.ALL_CHANNELS, ScanDuration=2, ScanCount=3
+            )
+        )
+    ]
 
 
 async def test_energy_scan_not_implemented(app):
@@ -1665,6 +1817,32 @@ async def test_startup_multiple_dblistener(app):
 
     # The database listener will not be shut down automatically
     assert len(app._dblistener.shutdown.mock_calls) == 0
+
+
+async def test_listener_events(app, make_initialized_device):
+    """Listeners hear about initialized devices and every message they send."""
+    device = make_initialized_device(app)
+    listener = MagicMock()
+    app.add_listener(listener)
+
+    app.device_initialized(device)
+    assert listener.raw_device_initialized.mock_calls == [call(device)]
+    assert listener.device_initialized.mock_calls == [call(device)]
+
+    app.packet_received(
+        t.ZigbeePacket(
+            src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=device.nwk),
+            src_ep=1,
+            dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+            dst_ep=2,
+            profile_id=260,
+            cluster_id=6,
+            data=t.SerializableBytes(b"\x18\x01\x0a\x00\x00\x10\x01"),
+        )
+    )
+    assert listener.handle_message.mock_calls == [
+        call(device, 260, 6, 1, 2, b"\x18\x01\x0a\x00\x00\x10\x01")
+    ]
 
 
 async def test_connection_lost(app):
@@ -1903,6 +2081,46 @@ async def test_can_write_network_settings(app) -> None:
     assert await app.can_write_network_settings(
         network_info=app.state.network_info, node_info=app.state.node_info
     )
+
+
+async def test_shutdown_stops_tasks():
+    """The shutdown cancels all tasks and then disconnects the radio."""
+    app = make_app(
+        {
+            conf.CONF_WATCHDOG_ENABLED: True,
+            conf.CONF_NWK_BACKUP_ENABLED: True,
+            conf.CONF_TOPO_SCAN_ENABLED: True,
+            conf.CONF_OTA: {
+                conf.CONF_OTA_ENABLED: True,
+                conf.CONF_OTA_PROVIDERS: [],
+                conf.CONF_OTA_BROADCAST_ENABLED: True,
+            },
+        }
+    )
+    tasks_before = asyncio.all_tasks()
+
+    await app.startup()
+    await app.permit(60)
+    app.create_task(asyncio.Event().wait(), name="request")
+
+    # Watchdog, backups, topology scans, OTA broadcasts and the request
+    tasks = asyncio.all_tasks() - tasks_before
+    assert len(tasks) == 5
+    assert app.green_power.is_commissioning
+
+    running = tasks
+
+    async def disconnect():
+        nonlocal running
+        _, running = await asyncio.wait(tasks, timeout=1)
+
+    # The tasks were cancelled before, so they end while the radio disconnects
+    with patch.object(app, "disconnect", side_effect=disconnect) as mock_disconnect:
+        await app.shutdown()
+
+    assert mock_disconnect.await_count == 1
+    assert not running
+    assert not app.green_power.is_commissioning
 
 
 async def test_shutdown_device_remove_fails(app, ieee, caplog):
