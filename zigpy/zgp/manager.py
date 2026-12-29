@@ -576,7 +576,12 @@ class GreenPowerManager(CreateTaskMixin):
 
         # Only the first commissioning of a GPD announces its alias (A.3.9.1 19.e)
         if new_device:
-            await self._send_device_annce(device)
+            try:
+                await self._send_device_annce(device)
+            except (TimeoutError, DeliveryError) as ex:
+                # Proxies only forward the GPDFs of GPDs they were paired with, so the
+                # GP Pairing has to be sent anyway
+                LOGGER.warning("Failed to announce the alias of %r: %r", device, ex)
 
         await self.send_pairing(device, add_sink=True)
 
