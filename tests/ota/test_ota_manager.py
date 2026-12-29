@@ -393,6 +393,86 @@ async def test_ota_manager():
     assert bytes(reconstructed_firmware) == FW_IMAGE.firmware.serialize()
 
 
+async def test_ota_manager_forced_update() -> None:
+    """A forced update ignores the version that the device reports.
+
+    Every response has the sequence number of its request.
+    """
+    app = make_app({})
+    dev = add_initialized_device(
+        app, nwk=0x1234, ieee=t.EUI64.convert("00:11:22:33:44:55:66:77")
+    )
+    cluster = dev.endpoints[1].add_output_cluster(Ota.cluster_id)
+    dev.ota_in_progress = True
+
+    responses: asyncio.Queue[tuple[foundation.ZCLHeader, t.Struct]] = asyncio.Queue()
+
+    async def send_packet(packet: t.ZigbeePacket) -> None:
+        responses.put_nowait(cluster.deserialize(packet.data.serialize()))
+
+    async def request(tsn: int, name: str, response_name: str, **kwargs) -> t.Struct:
+        command = cluster.commands_by_name[name]
+        hdr = foundation.ZCLHeader.cluster(tsn=tsn, command_id=command.id)
+        cmd = command.schema(manufacturer_code=0x1234, image_type=0x90, **kwargs)
+        app.packet_received(
+            t.ZigbeePacket(
+                src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+                src_ep=1,
+                dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+                dst_ep=1,
+                tsn=tsn,
+                profile_id=260,
+                cluster_id=cluster.cluster_id,
+                data=t.SerializableBytes(hdr.serialize() + cmd.serialize()),
+            )
+        )
+
+        rsp_hdr, rsp = await responses.get()
+        assert isinstance(rsp, getattr(Ota.ClientCommandDefs, response_name).schema)
+        assert rsp_hdr.tsn == tsn
+
+        return rsp
+
+    app.send_packet = AsyncMock(side_effect=send_packet)
+    update = asyncio.create_task(update_firmware(dev, FW_IMAGE, force=True))
+
+    async with asyncio.timeout(5):
+        _, notify = await responses.get()
+        assert isinstance(notify, Ota.ImageNotifyCommand)
+
+        rsp = await request(
+            0x21,
+            "query_next_image",
+            "query_next_image_response",
+            field_control=0,
+            # Newer than the version that a forced update offers
+            current_file_version=0xFFFFFFFF,
+        )
+        assert rsp.status == foundation.Status.SUCCESS
+        assert rsp.file_version == 0xFFFFFFFE
+
+        rsp = await request(
+            0x22,
+            "image_block",
+            "image_block_response",
+            field_control=0,
+            file_version=0xFFFFFFFE,
+            file_offset=0,
+            maximum_data_size=40,
+        )
+        assert rsp.status == foundation.Status.SUCCESS
+        assert len(rsp.image_data) == 40
+
+        await request(
+            0x23,
+            "upgrade_end",
+            "upgrade_end_response",
+            status=foundation.Status.SUCCESS,
+            file_version=0xFFFFFFFE,
+        )
+        assert await update == foundation.Status.SUCCESS
+
+
 async def test_ota_manager_image_page():
     """Test that device firmware updates execute the expected calls."""
 

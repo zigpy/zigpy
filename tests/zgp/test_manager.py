@@ -28,6 +28,7 @@ from tests.zgp.conftest import (
 )
 from zigpy.device import GreenPowerDevice
 from zigpy.exceptions import DeliveryError
+import zigpy.profiles.zgp
 import zigpy.types as t
 from zigpy.zcl import foundation
 from zigpy.zcl.clusters.greenpower import (
@@ -592,6 +593,7 @@ async def test_commissioning_reply(
     # The GPD is paired once its Success GPDF arrives
     [reply] = [c.args[0] for c in app.send_packet.mock_calls]
     response = sent_command(reply, ResponseSchema)
+    assert response.gpd_id == 0x11223344
     assert response.temp_master_short_addr == temp_master
     assert response.gpd_command_id == GPDCommandID.CommissioningReply
 
@@ -922,6 +924,31 @@ async def test_duplicate_commissioning_dropped(app, manager):
     await wait_for_gp_processing()
 
     assert len(app.device_initialized.mock_calls) == 1
+
+
+async def test_commissioning_two_devices(app, manager):
+    """GPDFs of two GPDs are no duplicates, even with the same frame counter."""
+    await manager.permit_join(time_s=60)
+    app.send_packet.reset_mock()
+
+    for src_id in (0x11223344, 0x55667788):
+        app.gp_packet_received(
+            make_gp_packet(
+                src_id, GPDCommandID.CommissioningRequest, UNPROTECTED_COMMISSIONING
+            )
+        )
+
+    await wait_for_gp_processing()
+
+    assert synthetic_ieee(0x11223344) in app.devices
+    assert synthetic_ieee(0x55667788) in app.devices
+
+    paired = {
+        sent_command(c.args[0], PairingSchema).gpd_id
+        for c in app.send_packet.mock_calls
+        if c.args[0].cluster_id == GreenPowerProxy.cluster_id
+    }
+    assert paired == {0x11223344, 0x55667788}
 
 
 async def test_ieee_addressing_ignored(app, manager):
@@ -1424,6 +1451,8 @@ async def test_commands_sent_server_to_client(app, manager, send, command):
         addr_mode=t.AddrMode.Broadcast, address=t.BroadcastAddress.RX_ON_WHEN_IDLE
     )
     assert packet.src_ep == packet.dst_ep == GP_ENDPOINT
+    assert packet.profile_id == zigpy.profiles.zgp.PROFILE_ID
+    assert packet.cluster_id == GreenPowerProxy.cluster_id
     assert hdr.frame_control.frame_type == foundation.FrameType.CLUSTER_COMMAND
     assert hdr.direction == foundation.Direction.Server_to_Client
     assert hdr.frame_control.disable_default_response

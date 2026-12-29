@@ -14,7 +14,9 @@ from tests.async_mock import AsyncMock, MagicMock, call, patch
 from tests.conftest import (
     make_app,
     make_ieee,
+    make_neighbor,
     make_node_desc,
+    make_route,
     mock_attribute_reads,
     mock_attribute_report,
     mock_attribute_writes,
@@ -25,6 +27,7 @@ from tests.zgp.conftest import (
     commission,
     commissioning_payload,
     encrypted_gp_packet,
+    make_gp_packet,
 )
 from zigpy import profiles
 import zigpy.appdb
@@ -1200,6 +1203,27 @@ async def test_appdb_network_backups(tmp_path, backup_factory):  # noqa: F811
     assert app3.backups.backups[0] == new_backup
     assert app3.backups.backups[0] != backup
     await app3.shutdown()
+
+
+async def test_appdb_replaced_network_backup(tmp_path, backup_factory):  # noqa: F811
+    """Replacing a backup keeps the backups with other settings."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    old, other, new = (backup_factory() for _ in range(3))
+    other.network_info.pan_id = t.PanId(0x1234)
+    other.backup_time += timedelta(hours=1)
+    new.backup_time += timedelta(hours=2)
+
+    for backup in (old, other, new):
+        app.backups.add_backup(backup)
+
+    await app.shutdown()
+    assert await _read_count(db, "network_backups") == 2
+
+    app2 = await make_app_with_db(db)
+    assert app2.backups.backups == [other, new]
+    await app2.shutdown()
 
 
 async def test_appdb_network_backups_format_change(tmp_path, backup_factory):  # noqa: F811
@@ -2542,6 +2566,253 @@ async def test_device_signature_ignores_quirks(tmp_path) -> None:
     await app2.shutdown()
 
 
+async def test_device_saved_again(tmp_path, make_initialized_device) -> None:
+    """Saving a device again updates every field that was saved before."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    dev = make_initialized_device(app)
+    dev.status = Status.NEW
+    identify = dev.endpoints[1].add_input_cluster(Identify.cluster_id)
+    app._dblistener.raw_device_initialized(dev)
+    await app._dblistener._callback_handlers.join()
+
+    # Every field is different now
+    dev.nwk = t.NWK(0x5678)
+    dev.status = Status.ENDPOINTS_INIT
+    dev.last_seen = 1234
+    dev.node_desc = zdo_t.NodeDescriptor(
+        logical_type=zdo_t.LogicalType.EndDevice,
+        complex_descriptor_available=1,
+        user_descriptor_available=1,
+        reserved=1,
+        aps_flags=1,
+        frequency_band=zdo_t.NodeDescriptor.FrequencyBand.Freq868MHz,
+        mac_capability_flags=zdo_t.NodeDescriptor.MACCapabilityFlags.FullFunctionDevice,
+        manufacturer_code=1,
+        maximum_buffer_size=2,
+        maximum_incoming_transfer_size=3,
+        server_mask=4,
+        maximum_outgoing_transfer_size=5,
+        descriptor_capability_field=(
+            zdo_t.NodeDescriptor.DescriptorCapability.ExtendedActiveEndpointListAvailable
+        ),
+    )
+    ep = dev.endpoints[1]
+    ep.status = zigpy.endpoint.Status.ENDPOINT_INACTIVE
+    ep.profile_id = profiles.zll.PROFILE_ID
+    ep.device_type = profiles.zll.DeviceType.COLOR_LIGHT
+    identify.add_unsupported_attribute(Identify.AttributeDefs.identify_time.id)
+    app._dblistener.raw_device_initialized(dev)
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    dev2 = app2.get_device(ieee=dev.ieee)
+    ep2 = dev2.endpoints[1]
+
+    assert dev2.nwk == dev.nwk
+    assert dev2.status == dev.status
+    assert dev2.last_seen == dev.last_seen
+    assert dev2.node_desc == dev.node_desc
+    assert ep2.status == ep.status
+    assert ep2.profile_id == ep.profile_id
+    assert ep2.device_type is ep.device_type
+    assert ep2.identify.is_attribute_unsupported(Identify.AttributeDefs.identify_time)
+    await app2.shutdown()
+
+
+async def test_changes_keep_the_rows_of_others(
+    tmp_path, make_initialized_device
+) -> None:
+    """Updating or deleting a row does not affect other devices, endpoints or keys."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    devs = [make_initialized_device(app) for _ in range(2)]
+    clusters = []
+    neighbors = [make_neighbor(ieee=make_ieee(3), nwk=0x1003)]
+    routes = [make_route(dest_nwk=0x1003, next_hop=0x1003)]
+
+    for dev in devs:
+        ep2 = dev.add_endpoint(2)
+        ep2.status = zigpy.endpoint.Status.ZDO_INIT
+        ep2.profile_id = 260
+        ep2.device_type = profiles.zha.DeviceType.PUMP
+        clusters += [
+            dev.endpoints[i].add_output_cluster(Ota.cluster_id) for i in (1, 2)
+        ]
+        app.device_initialized(dev)
+        app._dblistener.neighbors_updated(dev.ieee, neighbors)
+        app._dblistener.routes_updated(dev.ieee, routes)
+        dev.last_seen = 1000
+        dev.relays = [t.NWK(0x1003)]
+
+        for group_id in (1, 2, 3):
+            group = app.groups.add_group(group_id, "group")
+            group.add_member(dev.endpoints[1])
+            group.add_member(dev.endpoints[2])
+
+        for namespace in ("a", "b"):
+            for key in ("1", "2"):
+                dev.store.namespace(namespace)[key] = 1
+
+    for namespace in ("a", "b"):
+        for key in ("1", "2"):
+            app.network_store.namespace(namespace)[key] = 1
+
+    for cluster in clusters:
+        cluster.emit(
+            OtaQueryCacheUpdatedEvent.event_type,
+            OtaQueryCacheUpdatedEvent(
+                device_ieee=str(cluster.endpoint.device.ieee),
+                endpoint_id=cluster.endpoint.endpoint_id,
+                cluster_type=cluster.cluster_type,
+                cluster_id=cluster.cluster_id,
+                manufacturer_code=0x1234,
+                image_type=0x5678,
+                current_file_version=1,
+                hardware_version=None,
+            ),
+        )
+
+    # Only one of each changes
+    devs[0].nwk = t.NWK(0x5678)
+    app._dblistener.device_joined(devs[0])
+    devs[0].last_seen = 2000
+    devs[0].relays = None
+    app.groups[1].remove_member(devs[0].endpoints[1])
+    app.groups.pop(2)
+    app._dblistener.neighbors_updated(devs[0].ieee, [])
+    app._dblistener.routes_updated(devs[0].ieee, [])
+    del devs[0].store.namespace("a")["1"]
+    del app.network_store.namespace("a")["1"]
+    clusters[0].emit(
+        OtaQueryCacheClearedEvent.event_type,
+        OtaQueryCacheClearedEvent(device_ieee=str(devs[0].ieee), endpoint_id=1),
+    )
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    dev1, dev2 = (app2.get_device(ieee=dev.ieee) for dev in devs)
+    assert (dev1.nwk, dev2.nwk) == (0x5678, devs[1].nwk)
+    assert (dev1.last_seen, dev2.last_seen) == (2000, 1000)
+    assert (dev1.relays, dev2.relays) == (None, [0x1003])
+
+    members = {ep.unique_id for dev in devs for ep in dev.non_zdo_endpoints}
+    assert {group_id: set(group) for group_id, group in app2.groups.items()} == {
+        1: members - {(dev1.ieee, 1)},
+        3: members,
+    }
+
+    assert app2.topology.neighbors == {dev2.ieee: neighbors}
+    assert app2.topology.routes == {dev2.ieee: routes}
+
+    for store in (dev1.store, app2.network_store):
+        assert {n.name: sorted(n) for n in store.namespaces()} == {
+            "a": ["2"],
+            "b": ["1", "2"],
+        }
+
+    assert {n.name: sorted(n) for n in dev2.store.namespaces()} == {
+        "a": ["1", "2"],
+        "b": ["1", "2"],
+    }
+    assert [
+        dev.endpoints[ep_id].out_clusters[Ota.cluster_id].last_query_cmd is not None
+        for dev in (dev1, dev2)
+        for ep_id in (1, 2)
+    ] == [False, True, True, True]
+    await app2.shutdown()
+
+
+async def test_removed_device_leaves_no_rows(tmp_path, make_initialized_device) -> None:
+    """Removing a device deletes all rows that refer to it with a foreign key."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    dev = make_initialized_device(app)
+    ep = dev.endpoints[1]
+    basic = ep.add_input_cluster(Basic.cluster_id)
+    ota_cluster = ep.add_output_cluster(Ota.cluster_id)
+    app.device_initialized(dev)
+
+    basic.update_attribute(Basic.AttributeDefs.zcl_version.id, 3)
+    dev.relays = [t.NWK(0x1111)]
+    app._dblistener.neighbors_updated(
+        dev.ieee, [make_neighbor(ieee=make_ieee(3), nwk=0x1003)]
+    )
+    dev.store.namespace("a")["1"] = 1
+    app.groups.add_group(1, "group").add_member(ep)
+    ota_cluster.emit(
+        OtaQueryCacheUpdatedEvent.event_type,
+        OtaQueryCacheUpdatedEvent(
+            device_ieee=str(dev.ieee),
+            endpoint_id=1,
+            cluster_type=ota_cluster.cluster_type,
+            cluster_id=ota_cluster.cluster_id,
+            manufacturer_code=0x1234,
+            image_type=0x5678,
+            current_file_version=1,
+            hardware_version=None,
+        ),
+    )
+    await app._dblistener._callback_handlers.join()
+    await app._dblistener._db.commit()
+
+    def tables_with_rows() -> set[str]:
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            return {
+                table.removesuffix(zigpy.appdb.DB_V)
+                for (table,) in conn.execute(
+                    "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c"
+                    " WHERE m.type = 'table'"
+                    " AND (c.name = 'ieee' OR m.name LIKE 'neighbors%')"
+                )
+                if conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone() != (0,)
+            }
+
+    assert tables_with_rows() == {
+        "attributes_cache",
+        "clusters",
+        "device_store",
+        "devices",
+        "endpoints",
+        "group_members",
+        "neighbors",
+        "node_descriptors",
+        "ota_query_cache",
+        "relays",
+        "zigbee_devices",
+    }
+
+    app._dblistener.device_removed(dev)
+    await app.shutdown()
+    assert tables_with_rows() == set()
+
+
+async def test_inconsistent_database_is_logged(tmp_path, caplog) -> None:
+    """An error is logged when loading a database with orphaned rows."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    await app2.shutdown()
+    assert "Zigbee database is corrupted" not in caplog.text
+
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            f"INSERT INTO relays{zigpy.appdb.DB_V} VALUES (?, ?)",
+            ("00:11:22:33:44:55:66:77", b"\x00"),
+        )
+
+    # Only check the tables, the device of the row cannot be loaded
+    listener = await zigpy.appdb.PersistingListener.new(str(db), app2)
+    await listener.shutdown()
+    [error] = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "foreign key check failed" in error.message
+
+
 @patch("zigpy.device.Device.schedule_initialize", new=mock_dev_init(True))
 async def test_ota_query_cache_persistence(tmp_path):
     """Test that OTA query cache is persisted and restored from the database."""
@@ -3022,6 +3293,37 @@ async def test_gp_frame_counter_persists_per_press(tmp_path):
     app2 = await make_app_with_db(db)
     assert app2.devices[device.ieee].frame_counter == 150  # not the stale 99
     await app2.shutdown()
+
+
+async def test_gp_changes_after_restart(tmp_path):
+    """Changes to a GPD loaded from the database are saved, without affecting others."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+
+    for src_id in (1, 2, 3):
+        device = GreenPowerDevice(
+            app, application_id=ApplicationID.SrcID, src_id=SrcID(src_id)
+        )
+        device.security_level = SecurityLevel.NoSecurity
+        device.security_key_type = SecurityKeyType.NoKey
+        device.frame_counter = t.uint32_t(10)
+        app.device_initialized(device)
+
+    await app.shutdown()
+
+    app2 = await make_app_with_db(db)
+    app2.gp_packet_received(make_gp_packet(1, GPDCommandID.Toggle, frame_counter=20))
+    await app2.remove(synthetic_ieee(SrcID(2)))
+    await app2.shutdown()
+
+    app3 = await make_app_with_db(db)
+    assert {
+        device.src_id: device.frame_counter for device in app3.devices.values()
+    } == {
+        1: 20,
+        3: 10,
+    }
+    await app3.shutdown()
 
 
 async def test_gp_device_remove(tmp_path):

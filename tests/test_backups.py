@@ -1,10 +1,11 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 import logging
 
 import pytest
 
-from tests.async_mock import AsyncMock
+from tests.async_mock import AsyncMock, call
 import zigpy.backups
 import zigpy.state as app_state
 import zigpy.types as t
@@ -322,6 +323,55 @@ def test_backup_compatibility(backup_factory):
     assert backup4.supersedes(backup1)
 
 
+@pytest.mark.parametrize(
+    ("info", "field", "value"),
+    [
+        ("node_info", "nwk", t.NWK(0x1234)),
+        ("node_info", "logical_type", zdo_t.LogicalType.Router),
+        ("node_info", "ieee", t.EUI64.convert("AA:AA:AA:AA:AA:AA:AA:AA")),
+        ("network_info", "extended_pan_id", t.EUI64.convert("AA:AA:AA:AA:AA:AA:AA:AA")),
+        ("network_info", "nwk_update_id", 0x13),
+        ("network_info", "nwk_manager_id", t.NWK(0x1234)),
+        ("network_info", "channel", 20),
+        ("network_info", "security_level", 0),
+        ("network_info", "tc_link_key", app_state.Key(key=t.KeyData(range(16)))),
+        ("network_info", "network_key", app_state.Key(key=t.KeyData(range(16)))),
+    ],
+)
+def test_backup_with_other_settings_is_kept(backup_factory, info, field, value) -> None:
+    """A backup is not replaced if a setting that devices depend on is different."""
+    old_backup = backup_factory()
+    old_backup.network_info.network_key.tx_counter = 0
+
+    new_backup = backup_factory()
+    setattr(getattr(new_backup, info), field, value)
+
+    backups = zigpy.backups.BackupManager(None)
+    backups.add_backup(old_backup)
+    backups.add_backup(new_backup)
+    assert backups.backups == [old_backup, new_backup]
+
+
+@pytest.mark.parametrize(
+    ("info", "field", "value"),
+    [
+        ("node_info", "ieee", t.EUI64.UNKNOWN),
+        ("network_info", "extended_pan_id", t.EUI64.UNKNOWN),
+        ("network_info", "pan_id", t.PanId(0xFFFF)),
+        ("network_info", "channel", 0),
+        ("network_info", "network_key", app_state.Key(key=t.KeyData.UNKNOWN)),
+    ],
+)
+def test_incomplete_backup_is_not_added(backup, info, field, value) -> None:
+    """A backup that could not restore the network does not end up in the list."""
+    setattr(getattr(backup, info), field, value)
+    assert not backup.is_complete()
+
+    backups = zigpy.backups.BackupManager(None)
+    backups.add_backup(backup)
+    assert not backups.backups
+
+
 async def test_backup_completeness(backup, zigate_backup_json):
     assert backup.is_complete()
 
@@ -371,6 +421,50 @@ async def test_add_backup(backup_factory):
     backup5.network_info.pan_id += 1
     backups.add_backup(backup5)
     assert backups.backups == [backup4, backup5]
+
+
+async def test_create_backup(app, backup) -> None:
+    """A new backup has the current settings of the radio, with its devices."""
+
+    async def load_network_info(*, load_devices: bool) -> None:
+        app.state.network_info = backup.network_info
+        app.state.node_info = backup.node_info
+
+    app.load_network_info = AsyncMock(side_effect=load_network_info)
+    new_backup = await app.backups.create_backup()
+
+    assert app.load_network_info.mock_calls == [call(load_devices=True)]
+    assert new_backup.network_info == backup.network_info
+    assert new_backup.node_info == backup.node_info
+    assert app.backups.backups == [new_backup]
+
+
+async def test_periodic_backups(app) -> None:
+    """Backups are created periodically, also after one failed."""
+
+    async def create_backup() -> None:
+        await asyncio.sleep(0)
+        raise RuntimeError
+
+    app.backups.create_backup = AsyncMock(side_effect=create_backup)
+
+    # The first one is created right away, the second one after an hour
+    app.backups.start_periodic_backups(3600)
+    await asyncio.sleep(0.01)
+    assert app.backups.create_backup.call_count == 1
+
+    # Starting again ends the previous loop
+    old_task = app.backups._backup_task
+    app.backups.start_periodic_backups(0.01)
+
+    async with asyncio.timeout(5):
+        while app.backups.create_backup.call_count < 4:
+            await asyncio.sleep(0.01)
+
+    app.backups.stop_periodic_backups()
+    tasks = [old_task, app.backups._backup_task]
+    await asyncio.wait(tasks, timeout=5)
+    assert all(task.cancelled() for task in tasks)
 
 
 async def test_restore_backup_create_new(app, backup):
