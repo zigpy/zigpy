@@ -1,10 +1,12 @@
 import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
+import gc
 import logging
 import pathlib
 import sqlite3
 import time
+import weakref
 
 import aiosqlite
 import freezegun
@@ -501,6 +503,32 @@ async def test_groups(mock_request, tmp_path):
     app5 = await make_app_with_db(db)
     assert not app5.groups
     await app5.shutdown()
+
+
+async def test_load_releases_replaced_device(tmp_path):
+    """Test that a device replaced by a quirk during loading is not kept alive."""
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+    dev = app.add_device(ieee=make_ieee(), nwk=0x1234)
+    ep = dev.add_endpoint(1)
+    ep.status = zigpy.endpoint.Status.ZDO_INIT
+    ep.profile_id = 65535
+    ep.device_type = profiles.zll.DeviceType.COLOR_LIGHT
+    app.device_initialized(dev)
+    await app.shutdown()
+
+    replaced = []
+
+    def resolver(device):
+        replaced.append(weakref.ref(device))
+        return add_ep99_resolver(device)
+
+    app2 = await make_app_with_db(db, device_resolver=resolver)
+    gc.collect()
+
+    assert 99 in app2.get_device(dev.ieee).endpoints
+    assert [ref() for ref in replaced] == [None]
+    await app2.shutdown()
 
 
 @pytest.mark.parametrize("dev_init", [True, False])
