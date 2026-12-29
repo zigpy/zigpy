@@ -1481,7 +1481,6 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         :param radius: max radius of the broadcast
         :param sequence: transaction sequence number of the message
         :param data: zigbee message payload
-        :param timeout: how long to wait for transmission ACK
         :param broadcast_address: broadcast address.
         """
 

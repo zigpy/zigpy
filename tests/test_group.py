@@ -115,6 +115,13 @@ def test_pop_group(groups, endpoint):
         groups.pop(grp)
 
 
+@pytest.mark.parametrize("item", [0x1234, zigpy.group.Group(0x1234)])
+def test_pop_unknown_group_with_default(groups, item):
+    """Popping an unknown group returns the default and emits no event."""
+    assert groups.pop(item, None) is None
+    assert groups.listener_event.call_count == 0
+
+
 def test_group_add_member(group, endpoint):
     listener = MagicMock()
     group.add_listener(listener)
