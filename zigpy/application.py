@@ -767,10 +767,6 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
                     if group is not None:
                         group.add_member(new_ep)
 
-        # Persist relays for the new device (cascade deleted the old row)
-        if self._dblistener is not None and new_device._relays is not None:
-            self._dblistener.device_relays_updated(new_device, new_device._relays)
-
         self.listener_event("device_reinterviewed", new_device)
 
     def gp_device_recommissioned(self, device: GreenPowerDevice) -> None:

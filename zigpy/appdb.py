@@ -563,6 +563,12 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
             await self._save_unsupported_attributes(ep)
         await self._save_ota_query_cache(device)
         await self._save_device_store(device.ieee)
+
+        # Relays received before the device row existed could not be saved. This can
+        # commit, so it has to come last.
+        if device.relays is not None:
+            await self._save_device_relays(device.ieee, device.relays)
+
         await self._commit(force=True)
 
     async def _save_endpoints(self, device: Device) -> None:
