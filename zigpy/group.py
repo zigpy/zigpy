@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from zigpy import types as t
 from zigpy.endpoint import Endpoint
+from zigpy.exceptions import UnexpectedDefaultResponse
 import zigpy.profiles.zha as zha_profile
 from zigpy.util import ListenableMixin, LocalLogMixin
 import zigpy.zcl
@@ -58,12 +59,21 @@ class Group(ListenableMixin, dict):
             self.listener_event("member_removed", self, ep)
         return self
 
-    async def request(self, profile, cluster, sequence, data, *args, **kwargs):
+    async def request(
+        self,
+        profile,
+        cluster,
+        sequence,
+        data,
+        *args,
+        accept_default_response: bool = True,
+        **kwargs,
+    ):
         """Send multicast request."""
         await self.application.send_packet(
             t.ZigbeePacket(
-                src_ep=self.application.get_endpoint_id(
-                    cluster, is_server_cluster=False
+                src_ep=t.uint8_t(
+                    self.application.get_endpoint_id(cluster, is_server_cluster=False)
                 ),
                 dst=t.AddrModeAddress(
                     addr_mode=t.AddrMode.Group, address=self.group_id
@@ -72,14 +82,19 @@ class Group(ListenableMixin, dict):
                 profile_id=profile,
                 cluster_id=cluster,
                 data=t.SerializableBytes(data),
-                radius=0,
-                non_member_radius=3,
+                radius=t.uint8_t(0),
+                non_member_radius=t.uint8_t(3),
             )
         )
 
-        return foundation.GENERAL_COMMANDS[
-            foundation.GeneralCommand.Default_Response
-        ].schema(
+        # Nothing replies to a multicast
+        if not accept_default_response:
+            raise UnexpectedDefaultResponse(
+                f"Group requests cannot receive a response to command {data[2]:#04x}",
+                command_id=data[2],
+            )
+
+        return foundation.DefaultResponse(
             status=foundation.Status.SUCCESS,
             command_id=data[2],
         )
@@ -233,9 +248,23 @@ class GroupEndpoint(LocalLogMixin):
         """Group is our fake zigpy device"""
         return self._group
 
-    def request(self, cluster, sequence, data, *args, **kwargs):
+    def request(
+        self,
+        cluster,
+        sequence,
+        data,
+        *args,
+        accept_default_response: bool = True,
+        **kwargs,
+    ):
         """Send multicast request."""
-        return self.device.request(zha_profile.PROFILE_ID, cluster, sequence, data)
+        return self.device.request(
+            zha_profile.PROFILE_ID,
+            cluster,
+            sequence,
+            data,
+            accept_default_response=accept_default_response,
+        )
 
     def reply(self, cluster, sequence, data, *args, **kwargs):
         """Send multicast reply.

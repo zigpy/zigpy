@@ -2200,7 +2200,7 @@ class LocalDataBasicCluster(Basic):
         for record in records:
             record.value.value = self._attr_cache.get(record.attrid)
 
-        return (records,)
+        return foundation.ReadAttributesResponse(status_records=records)
 
 
 @pytest.mark.parametrize("value", [5, t.uint8_t(5)], ids=["int", "uint8_t"])

@@ -13,7 +13,7 @@ import logging
 import math
 import time
 import typing
-from typing import Any, Final, Self
+from typing import Any, Final, Self, overload
 import warnings
 
 from cryptography.exceptions import InvalidTag
@@ -35,7 +35,16 @@ import zigpy.datastructures
 import zigpy.endpoint
 from zigpy.event import EventBase
 import zigpy.exceptions
-from zigpy.exceptions import DeliveryError
+from zigpy.exceptions import (
+    ControllerException,
+    DeliveryError,
+    InvalidDefaultResponse,
+    InvalidResponse,
+    ParsingError,
+    ResponseError,
+    UnexpectedDefaultResponse,
+    ZigbeeException,
+)
 import zigpy.listeners
 from zigpy.ota.manager import update_firmware
 from zigpy.profiles import zha, zll
@@ -1067,9 +1076,7 @@ class ZigbeeDevice(BaseDevice):
         status, _, node_desc = await self.zdo.Node_Desc_req(self.nwk)
 
         if status != zdo_t.Status.SUCCESS:
-            raise zigpy.exceptions.InvalidResponse(
-                f"Requesting Node Descriptor failed: {status}"
-            )
+            raise InvalidResponse(f"Requesting Node Descriptor failed: {status}")
 
         self.node_desc = node_desc
         self.info("Got Node Descriptor: %s", node_desc)
@@ -1081,7 +1088,7 @@ class ZigbeeDevice(BaseDevice):
             # Perform initialization with critical priority
             async with self._application.request_priority(t.PacketPriority.CRITICAL):
                 await self._initialize()
-        except (TimeoutError, zigpy.exceptions.ZigbeeException):
+        except (TimeoutError, ZigbeeException):
             self.application.listener_event("device_init_failure", self)
         except Exception:  # noqa: BLE001
             LOGGER.warning(
@@ -1211,9 +1218,7 @@ class ZigbeeDevice(BaseDevice):
             status, _, endpoints = await self.zdo.Active_EP_req(self.nwk)
 
             if status != zdo_t.Status.SUCCESS:
-                raise zigpy.exceptions.InvalidResponse(
-                    f"Endpoint request failed: {status}"
-                )
+                raise InvalidResponse(f"Endpoint request failed: {status}")
 
             self.info("Discovered endpoints: %s", endpoints)
 
@@ -1335,6 +1340,7 @@ class ZigbeeDevice(BaseDevice):
         priority: int | None = None,
         retries: int | None = None,
         retry_delay: float | None = None,
+        accept_default_response: bool = True,
         **kwargs,
     ):
         if retries is None:
@@ -1374,9 +1380,7 @@ class ZigbeeDevice(BaseDevice):
                     rsp_key,
                     self._requests,
                 )
-                raise zigpy.exceptions.ControllerException(
-                    f"Duplicate request key: {rsp_key}"
-                )
+                raise ControllerException(f"Duplicate request key: {rsp_key}")
         else:
             rsp_key = None
 
@@ -1421,12 +1425,14 @@ class ZigbeeDevice(BaseDevice):
                     try:
                         await send_request(attempt=attempt)
                         async with asyncio_timeout(timeout):
-                            return await future
+                            result = await future
                     finally:
                         if not future.done():
                             future.cancel()
                         self._requests.pop(rsp_key, None)
-            except zigpy.exceptions.ParsingError:
+            except ResponseError:
+                # The device responded, it was just not with something we can use.
+                # Retrying will only repeat the same exchange.
                 raise
             except Exception:
                 if not slot_acquired:
@@ -1446,6 +1452,18 @@ class ZigbeeDevice(BaseDevice):
 
                 await asyncio.sleep(retry_delay)
                 continue
+            else:
+                break
+
+        if not accept_default_response and isinstance(
+            result, foundation.DefaultResponse
+        ):
+            raise UnexpectedDefaultResponse(
+                f"Unexpected default response for command {result.command_id:#04x}",
+                command_id=result.command_id,
+            )
+
+        return result
 
     def handle_message(
         self,
@@ -1607,6 +1625,16 @@ class ZigbeeDevice(BaseDevice):
 
         return cmd
 
+    @overload
+    def _maybe_match_response(
+        self, rsp_key: ResponseKey, cmd: typing.Any, error: None
+    ) -> bool: ...
+
+    @overload
+    def _maybe_match_response(
+        self, rsp_key: ResponseKey, cmd: None, error: Exception
+    ) -> bool: ...
+
     def _maybe_match_response(
         self, rsp_key: ResponseKey, cmd: typing.Any | None, error: Exception | None
     ) -> bool:
@@ -1628,6 +1656,18 @@ class ZigbeeDevice(BaseDevice):
         try:
             if error is not None:
                 future.set_exception(error)
+            elif (
+                isinstance(cmd, foundation.DefaultResponse)
+                and cmd.status != foundation.Status.SUCCESS
+            ):
+                # Default responses with non-success status are errors
+                future.set_exception(
+                    InvalidDefaultResponse(
+                        f"Invalid default response {cmd.status} for command {cmd.command_id:#04x}",
+                        command_id=cmd.command_id,
+                        status=cmd.status,
+                    )
+                )
             else:
                 future.set_result(cmd)
         except asyncio.InvalidStateError:
@@ -1669,7 +1709,7 @@ class ZigbeeDevice(BaseDevice):
             cmd = self._parse_packet_command(packet, endpoint, zcl_cluster)
         except Exception as exc:  # noqa: BLE001
             cmd = None
-            error = zigpy.exceptions.ParsingError()
+            error = ParsingError()
             error.__cause__ = exc
             self.debug("Failed to parse packet %r", packet, exc_info=error)
         else:

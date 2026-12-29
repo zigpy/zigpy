@@ -32,6 +32,7 @@ from zigpy.zcl.clusters.general import (
     PollControl,
     ZigbeeDirectConfiguration,
 )
+from zigpy.zcl.helpers import ReportingConfig
 from zigpy.zdo import types as zdo_t
 
 from .async_mock import AsyncMock, MagicMock, patch, sentinel
@@ -2875,3 +2876,130 @@ async def test_update_last_seen_deprecated(dev) -> None:
         dev.update_last_seen()
 
     assert dev.last_seen is not None
+
+
+def _make_default_responding_device(app, status: foundation.Status) -> device.Device:
+    """Create a device that answers every ZCL request with a default response."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+
+    ep = dev.add_endpoint(1)
+    ep.status = endpoint.Status.ZDO_INIT
+    ep.add_input_cluster(Basic.cluster_id)
+
+    def send_packet(packet: t.ZigbeePacket) -> None:
+        hdr, _ = foundation.ZCLHeader.deserialize(packet.data.serialize())
+
+        asyncio.get_running_loop().call_soon(
+            dev.packet_received,
+            t.ZigbeePacket(
+                profile_id=260,
+                cluster_id=Basic.cluster_id,
+                src_ep=1,
+                dst_ep=1,
+                data=t.SerializableBytes(
+                    foundation.ZCLHeader(
+                        frame_control=foundation.FrameControl(
+                            frame_type=foundation.FrameType.GLOBAL_COMMAND,
+                            is_manufacturer_specific=False,
+                            direction=foundation.Direction.Server_to_Client,
+                            disable_default_response=True,
+                            reserved=0,
+                        ),
+                        tsn=hdr.tsn,
+                        command_id=foundation.GeneralCommand.Default_Response,
+                        manufacturer=None,
+                    ).serialize()
+                    + foundation.DefaultResponse(
+                        command_id=hdr.command_id,
+                        status=status,
+                    ).serialize()
+                ),
+                src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+                dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+            ),
+        )
+
+    app.send_packet.side_effect = send_packet
+
+    return dev
+
+
+async def test_request_error_default_response(app) -> None:
+    """An unsuccessful default response is raised to the caller."""
+    dev = _make_default_responding_device(app, foundation.Status.UNSUP_GENERAL_COMMAND)
+
+    with pytest.raises(zigpy.exceptions.InvalidDefaultResponse) as exc_info:
+        await dev.endpoints[1].basic.reset_fact_default()
+
+    assert exc_info.value.status == foundation.Status.UNSUP_GENERAL_COMMAND
+    assert exc_info.value.command_id == Basic.ServerCommandDefs.reset_fact_default.id
+
+    # A definitive error response from the device must not be retried
+    assert len(app.send_packet.mock_calls) == 1
+
+
+async def test_request_unexpected_default_response(app) -> None:
+    """A successful default response is raised when the caller does not accept one."""
+    dev = _make_default_responding_device(app, foundation.Status.SUCCESS)
+
+    with pytest.raises(zigpy.exceptions.UnexpectedDefaultResponse) as exc_info:
+        await dev.endpoints[1].basic.reset_fact_default(accept_default_response=False)
+
+    assert exc_info.value.command_id == Basic.ServerCommandDefs.reset_fact_default.id
+
+    # A definitive response from the device must not be retried
+    assert len(app.send_packet.mock_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("send", "expected"),
+    [
+        # A command without a dedicated response accepts a default response
+        (
+            lambda basic: basic.reset_fact_default(),
+            foundation.DefaultResponse(
+                command_id=Basic.ServerCommandDefs.reset_fact_default.id,
+                status=foundation.Status.SUCCESS,
+            ),
+        ),
+        # A successful default response confirms nothing, so every attribute failed
+        (
+            lambda basic: basic.read_attributes(["zcl_version", "model"]),
+            (
+                {},
+                {
+                    "zcl_version": foundation.Status.FAILURE,
+                    "model": foundation.Status.FAILURE,
+                },
+            ),
+        ),
+        (
+            lambda basic: basic.write_attributes({"location_desc": "Kitchen"}),
+            [
+                [
+                    foundation.WriteAttributesStatusRecord(
+                        status=foundation.Status.FAILURE,
+                        attrid=Basic.AttributeDefs.location_desc.id,
+                    )
+                ]
+            ],
+        ),
+        (
+            lambda basic: basic.configure_reporting_multiple(
+                {
+                    Basic.AttributeDefs.hw_version: ReportingConfig(
+                        min_interval=5, max_interval=15, reportable_change=20
+                    ),
+                }
+            ),
+            {Basic.AttributeDefs.hw_version: foundation.Status.FAILURE},
+        ),
+    ],
+)
+async def test_request_success_default_response(app, send, expected) -> None:
+    """A successful default response is only accepted in place of no response."""
+    dev = _make_default_responding_device(app, foundation.Status.SUCCESS)
+
+    assert await send(dev.endpoints[1].basic) == expected
+    assert len(app.send_packet.mock_calls) == 1
