@@ -52,6 +52,26 @@ def test_event_base_unsubs():
     assert event._event_listeners == {"test": []}
 
 
+def test_event_base_unsub_twice():
+    """Test that unsubscribing a second time does nothing."""
+    event = EventGenerator()
+    removed = MagicMock()
+    kept = MagicMock()
+
+    unsub_event = event.on_event("test", removed)
+    unsub_all = event.on_all_events(removed)
+    event.on_event("test", kept)
+    event.on_all_events(kept)
+
+    for _ in range(2):
+        unsub_event()
+        unsub_all()
+
+    listener = EventListener(callback=kept, with_context=False)
+    assert event._event_listeners == {"test": [listener]}
+    assert event._global_listeners == [listener]
+
+
 def test_event_base_emit():
     """Test event base class."""
     event = EventGenerator()
