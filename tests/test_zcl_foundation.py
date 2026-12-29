@@ -58,6 +58,49 @@ def test_read_attribute_record():
     assert ser == orig
 
 
+def test_read_attributes_rsp_octet_string_non_value():
+    # An octet string attribute set to the non-value (length 0xFF, no data), then a
+    # character string attribute: both records are parsed
+    payload = (
+        b"\x0a\x00" + b"\x00" + b"\x41" + b"\xff"
+        b"\x04\x00" + b"\x00" + b"\x42" + b"\x03ABC"
+    )
+    schema = foundation.GENERAL_COMMANDS[
+        foundation.GeneralCommand.Read_Attributes_rsp
+    ].schema
+
+    rsp, rest = schema.deserialize(payload)
+    assert rest == b""
+
+    product_code, manufacturer = rsp.status_records
+    assert product_code.attrid == 0x000A
+    assert product_code.value.value == b""
+    assert product_code.value.value.invalid is True
+    assert manufacturer.attrid == 0x0004
+    assert manufacturer.value.value == "ABC"
+
+    assert schema(status_records=rsp.status_records).serialize() == payload
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\x48\x41\x02\x00\xff\x02ab",  # Array of octet strings
+        b"\x48\x42\x02\x00\xff\x02ab",  # Array of character strings
+        b"\x50\x43\x01\x00\xff\xff",  # Set of long octet strings
+        b"\x51\x44\x01\x00\xff\xff",  # Bag of long character strings
+    ],
+)
+def test_collection_string_non_value(data):
+    # A non-value inside a collection stays one when the collection is serialized
+    tv, rest = foundation.TypeValue.deserialize(data)
+    assert rest == b""
+
+    items = tv.value.value
+    assert items[0].invalid is True
+    assert tv.serialize() == data
+
+
 def test_attribute_reporting_config_0():
     arc = foundation.AttributeReportingConfig()
     arc.direction = foundation.ReportingDirection.SendReports
