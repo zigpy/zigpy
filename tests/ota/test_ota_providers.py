@@ -8,6 +8,7 @@ from unittest.mock import Mock
 from aioresponses import aioresponses
 import attrs
 import pytest
+import yarl
 
 from tests.conftest import make_node_desc
 import zigpy.device
@@ -252,6 +253,10 @@ async def test_tradfri_provider_dirigera():
         )
 
         img = await meta.fetch()
+
+        # IKEA's server uses a self-signed certificate
+        (request,) = mock_http.requests["GET", yarl.URL(meta.url)]
+        assert request.kwargs["ssl"] is providers.Tradfri.SSL_CTX
 
     assert img.serialize() == ota_contents
 
