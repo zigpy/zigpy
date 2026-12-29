@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Callable
 import contextlib
 from datetime import UTC, datetime, timedelta
 import json
@@ -150,6 +151,19 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
         self._worker_task = asyncio.create_task(self._worker())
         self._commit_interval = self._application.config[conf.CONF_DB_COMMIT_INTERVAL]
         self._commit_task: asyncio.Task | None = None
+
+        self._cluster_event_handlers: dict[str, Callable[[Any], None]] = {
+            AttributeReadEvent.event_type: self.on_attribute_changed,
+            AttributeReportedEvent.event_type: self.on_attribute_changed,
+            AttributeUpdatedEvent.event_type: self.on_attribute_changed,
+            AttributeWrittenEvent.event_type: self.on_attribute_changed,
+            AttributeUnsupportedEvent.event_type: self.on_attribute_unsupported,
+            AttributeClearedEvent.event_type: self.on_attribute_cleared,
+            OtaQueryCacheUpdatedEvent.event_type: self.on_ota_query_cache_updated,
+            OtaQueryCacheClearedEvent.event_type: self.on_ota_query_cache_cleared,
+        }
+        # Bound once and shared by the listeners of all clusters
+        self._cluster_event_callback = self.on_cluster_event
 
         self._store_unsubscribes = [
             application.device_stores.on_event(
@@ -319,22 +333,16 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
                 )
 
     def register_cluster_events(self, cluster) -> None:
-        cluster.on_event(AttributeReadEvent.event_type, self.on_attribute_changed)
-        cluster.on_event(AttributeReportedEvent.event_type, self.on_attribute_changed)
-        cluster.on_event(AttributeUpdatedEvent.event_type, self.on_attribute_changed)
-        cluster.on_event(AttributeWrittenEvent.event_type, self.on_attribute_changed)
-        cluster.on_event(
-            AttributeUnsupportedEvent.event_type, self.on_attribute_unsupported
-        )
-        cluster.on_event(AttributeClearedEvent.event_type, self.on_attribute_cleared)
-        cluster.on_event(
-            OtaQueryCacheUpdatedEvent.event_type,
-            self.on_ota_query_cache_updated,
-        )
-        cluster.on_event(
-            OtaQueryCacheClearedEvent.event_type,
-            self.on_ota_query_cache_cleared,
-        )
+        # A single listener: a network has thousands of clusters, and each listener
+        # registered on them takes a few hundred bytes
+        cluster.on_all_events(self._cluster_event_callback, with_context=True)
+
+    def on_cluster_event(self, event_name: str, event: Any) -> None:
+        """Persist an event emitted by a cluster."""
+        handler = self._cluster_event_handlers.get(event_name)
+
+        if handler is not None:
+            handler(event)
 
     def enqueue(self, cb_name: str, *args) -> None:
         """Enqueue an async callback handler action."""
