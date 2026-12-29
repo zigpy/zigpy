@@ -2002,6 +2002,82 @@ async def test_device_reinterviewed_with_db(app):
     db_listener._remove_device.assert_awaited_once_with(old_dev, force_commit=False)
 
 
+@pytest.mark.parametrize("quirked", [False, True])
+async def test_device_reinterviewed_keeps_delivery_counters(app, quirked):
+    """Test delivery counts survive a re-interview, added to the shadow's own."""
+
+    ieee = make_ieee()
+    nwk = t.NWK(0x1234)
+
+    if quirked:
+        # Like a v1 quirk, the resolver builds a new object with fresh counters
+        def resolver(device: zigpy.device.Device) -> zigpy.device.Device:
+            replacement = zigpy.device.Device(app, device.ieee, device.nwk)
+            replacement.node_desc = device.node_desc
+            replacement.status = device.status
+            return replacement
+
+        app.register_device_resolver(resolver)
+
+    old_dev = app.add_device(ieee=ieee, nwk=nwk)
+    old_dev.node_desc = make_node_desc()
+    old_dev.delivery_counters["delivered"].increment(5)
+    old_dev.delivery_counters["failed"].increment(2)
+
+    # A request on the old device that finishes while it is removed from the DB
+    async def remove_device(device, *, force_commit):
+        old_dev.delivery_counters["delivered_after_retry"].increment()
+
+    db_listener = MagicMock()
+    db_listener._remove_device = AsyncMock(side_effect=remove_device)
+    app._dblistener = db_listener
+    old_dev.add_context_listener(db_listener)
+
+    shadow = zigpy.device.Device(app, ieee, nwk)
+    shadow.node_desc = make_node_desc()
+    shadow.status = zigpy.device.Status.ENDPOINTS_INIT
+    ep = shadow.add_endpoint(1)
+    ep.profile_id = 260
+    ep.device_type = 0x0100
+    ep.status = zigpy.endpoint.Status.ZDO_INIT
+    # Requests of the re-interview itself
+    shadow.delivery_counters["delivered"].increment(3)
+
+    app.devices[ieee] = shadow
+    await app._device_reinterviewed(old_dev, shadow)
+
+    new_dev = app.devices[ieee]
+    assert (new_dev is not shadow) is quirked
+    assert new_dev.delivery_counters["delivered"] == 8
+    assert new_dev.delivery_counters["delivered_after_retry"] == 1
+    assert new_dev.delivery_counters["failed"] == 2
+
+
+async def test_device_resolver_keeps_delivery_counters(app, ieee):
+    """A quirk replacing the device keeps what the interview's requests counted."""
+
+    def resolver(device: zigpy.device.Device) -> zigpy.device.Device:
+        replacement = zigpy.device.Device(app, device.ieee, device.nwk)
+        replacement.node_desc = device.node_desc
+        replacement.status = device.status
+        return replacement
+
+    app.register_device_resolver(resolver)
+
+    dev = app.add_device(ieee, 0x1234)
+    dev.node_desc = make_node_desc()
+    dev.status = zigpy.device.Status.ENDPOINTS_INIT
+    dev.delivery_counters["delivered"].increment(4)
+    dev.delivery_counters["failed"].increment()
+
+    app.device_initialized(dev)
+
+    new_dev = app.devices[ieee]
+    assert new_dev is not dev
+    assert new_dev.delivery_counters["delivered"] == 4
+    assert new_dev.delivery_counters["failed"] == 1
+
+
 async def test_device_reinterviewed_skips_device_removed_during_swap(app):
     """A device removed while the old one is deleted from the DB is not re-registered."""
     ieee = make_ieee()
