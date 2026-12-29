@@ -872,6 +872,8 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         popped = self.devices.pop(device.ieee, None)
         self.device_stores.pop(device.ieee)
 
+        self._drop_group_memberships(device.ieee)
+
         # Tear down the removed device's tasks and callbacks. The leave exchange itself
         # can re-schedule initialization of a not-yet-initialized device (its ZDO
         # response arrives before the device is popped), so this must happen after the
@@ -882,6 +884,25 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         # leave request was in flight (e.g. a re-interview shadow): tear it down too
         if popped is not None and popped is not device:
             popped.on_remove()
+
+    def _drop_group_memberships(self, ieee: t.EUI64) -> None:
+        """Remove the endpoints of the device removed under `ieee` from their groups.
+
+        The database drops a removed device's group memberships with its rows, so drop
+        them from the groups as well. A stale member would otherwise stand in for the
+        endpoint of a device added again under the same IEEE, whose own membership
+        would then never be saved.
+
+        The members are found by IEEE rather than through one device object: the
+        endpoints in a group can belong to an object other than the one popped, like
+        the original device while a re-interview shadow is registered in its place.
+        No device is registered under `ieee` once the removed one is popped, so every
+        member under it belongs to a device object that is no longer registered.
+        """
+        for group in list(self.groups.values()):
+            for unique_id, ep in list(group.items()):
+                if unique_id[0] == ieee:
+                    group.remove_member(ep)
 
     def deserialize(
         self,
