@@ -921,7 +921,7 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
     def handle_message(
         self,
         hdr: foundation.ZCLHeader,
-        args: list[Any],
+        args: CommandSchema | bytes,
     ) -> None:
         self.debug(
             "Received command 0x%02X (TSN %d): %s", hdr.command_id, hdr.tsn, args
@@ -936,7 +936,7 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
     def handle_cluster_request(
         self,
         hdr: foundation.ZCLHeader,
-        args: list[Any],
+        args: CommandSchema | bytes,
         *,
         # This parameter is unused and kept only for backwards compatibility
         dst_addressing: t.AddrMode | None = None,
@@ -988,12 +988,15 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
     def handle_cluster_general_request(
         self,
         hdr: foundation.ZCLHeader,
-        args: list,
+        args: CommandSchema | bytes,
         *,
         # This parameter is unused and kept only for backwards compatibility
         dst_addressing: t.AddrMode | None = None,
     ) -> None:
         if hdr.command_id == foundation.GeneralCommand.Read_Attributes:
+            if TYPE_CHECKING:
+                assert isinstance(args, CommandSchema)
+
             records = self._handle_read_attributes(args.attribute_ids)
             # We do not emit a default response here because a ReadAttributesResponse is
             # sent instead
@@ -1001,6 +1004,9 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
             return
 
         if hdr.command_id == foundation.GeneralCommand.Report_Attributes:
+            if TYPE_CHECKING:
+                assert isinstance(args, CommandSchema)
+
             for attr in args.attribute_reports:
                 try:
                     attr_def = self.find_attribute(

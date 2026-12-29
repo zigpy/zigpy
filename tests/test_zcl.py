@@ -420,40 +420,34 @@ def test_attribute_report_unconvertible_value(app_mock, bad_value) -> None:
 
 
 def test_handle_request_unknown(cluster):
-    hdr = MagicMock(auto_spec=foundation.ZCLHeader)
-    hdr.command_id = 0x42
-    hdr.frame_control.is_general = True
-    hdr.frame_control.is_cluster = False
+    hdr, args = cluster.deserialize(b"\x00\x01\xff\xab\xcd")
     cluster.listener_event = MagicMock()
     cluster._update_attribute = MagicMock()
     cluster.handle_cluster_general_request = MagicMock()
     cluster.handle_cluster_request = MagicMock()
-    cluster.handle_message(hdr, sentinel.args)
+    cluster.handle_message(hdr, args)
 
     assert cluster.listener_event.call_count == 1
     assert cluster.listener_event.call_args[0][0] == "general_command"
     assert cluster._update_attribute.call_count == 0
-    assert cluster.handle_cluster_general_request.call_count == 1
+    cluster.handle_cluster_general_request.assert_called_once_with(hdr, b"\xab\xcd")
     assert cluster.handle_cluster_request.call_count == 0
 
 
 def test_handle_cluster_request(cluster):
-    hdr = MagicMock(auto_spec=foundation.ZCLHeader)
-    hdr.command_id = 0x42
-    hdr.frame_control.is_general = False
-    hdr.frame_control.is_cluster = True
+    hdr, args = cluster.deserialize(b"\x01\x01\xff\xab\xcd")
 
     cluster.listener_event = MagicMock()
     cluster._update_attribute = MagicMock()
     cluster.handle_cluster_general_request = MagicMock()
     cluster.handle_cluster_request = MagicMock()
-    cluster.handle_message(hdr, sentinel.args)
+    cluster.handle_message(hdr, args)
 
     assert cluster.listener_event.call_count == 1
     assert cluster.listener_event.call_args[0][0] == "cluster_command"
     assert cluster._update_attribute.call_count == 0
     assert cluster.handle_cluster_general_request.call_count == 0
-    assert cluster.handle_cluster_request.call_count == 1
+    cluster.handle_cluster_request.assert_called_once_with(hdr, b"\xab\xcd")
 
 
 def _mk_rar(attrid, value, status=0):
@@ -935,8 +929,9 @@ def test_general_command_reply(cluster):
 
 
 async def test_handle_cluster_request_handler(cluster):
-    hdr = foundation.ZCLHeader.cluster(123, 0x00)
-    cluster.handle_cluster_request(hdr, [sentinel.arg1, sentinel.arg2])
+    command = Basic.ServerCommandDefs.reset_fact_default
+    hdr = foundation.ZCLHeader.cluster(123, command.id)
+    cluster.handle_cluster_request(hdr, command.schema())
     await asyncio.sleep(0)
 
 
@@ -987,11 +982,12 @@ async def test_handle_cluster_general_request_default_rsp_not_answered(cluster):
 
 async def test_handle_cluster_general_request_not_attr_report(cluster):
     hdr = foundation.ZCLHeader.general(1, foundation.GeneralCommand.Write_Attributes)
+    command = foundation.GENERAL_COMMANDS[foundation.GeneralCommand.Write_Attributes]
     with (
         patch.object(cluster, "_update_attribute") as attr_lst_mock,
         patch.object(cluster, "general_command") as response_mock,
     ):
-        cluster.handle_cluster_general_request(hdr, [1, 2, 3])
+        cluster.handle_cluster_general_request(hdr, command.schema(attributes=[]))
         await asyncio.sleep(0)
         assert attr_lst_mock.call_count == 0
         assert response_mock.mock_calls == [
