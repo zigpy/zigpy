@@ -214,6 +214,19 @@ def test_zigbee_security_hash():
 
 
 @pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (b"\xc0", "AE3A102A28D43EE0D4A09E22788B206C"),
+        (bytes(range(0xC0, 0xD0)), "A7977E88BC0B61E8210827109A228F2D"),
+        (bytes(i % 256 for i in range(8191)), "24EC2FE75BBFFCB34789BC0610E7F165"),
+    ],
+)
+def test_aes_mmo_hash_specification(message: bytes, expected: str) -> None:
+    """Test vectors from the Zigbee specification (R23.2, section C.5)."""
+    assert util.aes_mmo_hash(message) == KeyData.convert(expected)
+
+
+@pytest.mark.parametrize(
     ("message", "expected_key"),
     [
         (

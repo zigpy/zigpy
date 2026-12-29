@@ -214,69 +214,22 @@ retryable_request = functools.partial(
 )
 
 
-def aes_mmo_hash_update(length: int, result: bytes, data: bytes) -> tuple[int, bytes]:
-    block_size = AES.block_size // 8
-
-    while len(data) >= block_size:
-        block = bytes(data[:block_size])
-
-        # Encrypt
-        aes = Cipher(AES(bytes(result)), ECB()).encryptor()
-        result = bytearray(aes.update(block) + aes.finalize())
-
-        # XOR plaintext into ciphertext
-        for i in range(block_size):
-            result[i] ^= block[i]
-
-        data = data[block_size:]
-        length += block_size
-
-    return (length, result)
-
-
 def aes_mmo_hash(data: bytes) -> t.KeyData:
+    """Compute the AES-MMO hash of data shorter than 8 KiB (Zigbee spec, B.4)."""
     block_size = AES.block_size // 8
 
-    result_len = 0
-    remaining_length = 0
-    length = len(data)
-    result = bytearray([0] * block_size)
-    temp = bytearray([0] * block_size)
+    # Pad with a 1 bit, zeros up to the end of a block, and the 16-bit length in bits
+    padded = bytes(data) + b"\x80" + bytes(-(len(data) + 3) % block_size)
+    padded += (8 * len(data) & 0xFFFF).to_bytes(2, "big")
 
-    if data and length > 0:
-        remaining_length = length & (block_size - 1)
-        if length >= block_size:
-            # Mask out the lower byte since hash update will hash
-            # everything except the last piece, if the last piece
-            # is less than 16 bytes.
-            hashed_length = length & ~(block_size - 1)
-            (result_len, result) = aes_mmo_hash_update(result_len, result, data)
-            data = data[hashed_length:]
+    result = bytes(block_size)
 
-    for i in range(remaining_length):
-        temp[i] = data[i]
-
-    # Per the spec, Concatenate a 1 bit followed by all zero bits
-    # (previous memset() on temp[] set the rest of the bits to zero)
-    temp[remaining_length] = 0x80
-    result_len += remaining_length
-
-    # If appending the bit string will push us beyond the 16-byte boundary
-    # we must hash that block and append another 16-byte block.
-    if (block_size - remaining_length) < 3:
-        (result_len, result) = aes_mmo_hash_update(result_len, result, temp)
-
-        # Since this extra data is due to the concatenation,
-        # we remove that length. We want the length of data only
-        # and not the padding.
-        result_len -= block_size
-        temp = bytearray([0] * block_size)
-
-    bit_size = result_len * 8
-    temp[block_size - 2] = (bit_size >> 8) & 0xFF
-    temp[block_size - 1] = (bit_size) & 0xFF
-
-    (result_len, result) = aes_mmo_hash_update(result_len, result, temp)
+    for i in range(0, len(padded), block_size):
+        block = padded[i : i + block_size]
+        encryptor = Cipher(AES(result), ECB()).encryptor()
+        result = bytes(
+            a ^ b for a, b in zip(encryptor.update(block), block, strict=True)
+        )
 
     return t.KeyData(result)
 
