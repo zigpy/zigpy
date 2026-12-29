@@ -423,46 +423,6 @@ class _IntEnumMeta(_AlwaysCreateEnumMeta):
 
         return super().__call__(value, *args, **kwargs)
 
-    @classmethod
-    def _find_data_type_(mcls, class_name, bases):  # noqa: N804
-        # a datatype has a __new__ method, or a __dataclass_fields__ attribute
-        data_types = set()
-        base_chain = set()
-        for chain in bases:
-            candidate = None
-            for base in chain.__mro__:
-                base_chain.add(base)
-                if base is object:
-                    continue
-                elif isinstance(base, enum.EnumType):
-                    if base._member_type_ is not object:
-                        data_types.add(base._member_type_)
-                        break
-                elif (
-                    "__new__" in base.__dict__
-                    or "__dataclass_fields__" in base.__dict__
-                ):
-                    data_types.add(candidate or base)
-                    break
-                else:
-                    candidate = candidate or base
-
-        # Ignore chains of data types: uint8_t is a subclass of int
-        data_types = {
-            base
-            for base in data_types
-            if not any(
-                issubclass(other, base) for other in data_types if other is not base
-            )
-        }
-
-        if len(data_types) > 1:
-            raise TypeError("too many data types for %r: %r" % (class_name, data_types))  # noqa: UP031
-        elif data_types:
-            return data_types.pop()
-        else:
-            return None
-
 
 class _EnumMixin:
     @classmethod

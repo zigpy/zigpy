@@ -122,19 +122,6 @@ def _is_storable_value(value: Any) -> bool:
     return True
 
 
-def aiosqlite_connect(
-    database: str, iter_chunk_size: int = 64, **kwargs
-) -> aiosqlite.Connection:
-    """Copy of the the `aiosqlite.connect` function that connects using either the built-in
-    `sqlite3` module or the imported `pysqlite3` module.
-    """
-
-    return aiosqlite.Connection(
-        connector=lambda: sqlite3.connect(str(database), **kwargs),
-        iter_chunk_size=iter_chunk_size,
-    )
-
-
 class PersistingListener(zigpy.util.CatchingTaskMixin):
     def __init__(
         self,
@@ -201,7 +188,7 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
         cls, database_file: str, app: ControllerApplication
     ) -> PersistingListener:
         """Create an instance of persisting listener."""
-        sqlite_conn = await aiosqlite_connect(
+        sqlite_conn = await aiosqlite.connect(
             database_file,
             detect_types=sqlite3.PARSE_DECLTYPES,
             isolation_level="DEFERRED",  # The default is "", an alias for "DEFERRED"
@@ -358,7 +345,7 @@ class PersistingListener(zigpy.util.CatchingTaskMixin):
 
         # XXX: This will break if you use a semicolon anywhere but at the end of a line
         for statement in sql.split(";"):
-            # Strip SQL comments so that pysqlite3's implicit transaction DML detection
+            # Strip SQL comments so that `sqlite3`'s implicit transaction DML detection
             # (which doesn't skip comments) sees the actual statement keyword
             statement = re.sub(r"--[^\n]*", "", statement)
 
