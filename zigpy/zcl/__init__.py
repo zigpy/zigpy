@@ -339,8 +339,14 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         if cls.cluster_id is not None:
             cls.cluster_id = t.ClusterId(cls.cluster_id)
 
-        # Compile the old command definitions
-        for commands in [cls.server_commands, cls.client_commands]:
+        # Compile the old command definitions. Only dictionaries authored by this class
+        # need it: inherited ones were rebuilt from the parent's definitions already.
+        for commands_name in ("server_commands", "client_commands"):
+            commands = cls.__dict__.get(commands_name)
+
+            if not commands:
+                continue
+
             for command_id, command in list(commands.items()):
                 if isinstance(command, tuple):
                     # Backwards compatibility with old command tuples
@@ -356,7 +362,7 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                 commands[command.id] = command
 
         # Compile the old attribute definitions
-        for attr_id, attr in list(cls.attributes.items()):
+        for attr_id, attr in list(cls.__dict__.get("attributes", {}).items()):
             if isinstance(attr, tuple):
                 if len(attr) == 2:
                     attr_name, attr_type = attr
@@ -413,7 +419,8 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                 setattr(cls.ClientCommandDefs, command.name, command)
 
         # Check the old definitions for duplicates
-        for old_defs in [cls.attributes, cls.server_commands, cls.client_commands]:
+        for old_defs_name in ("attributes", "server_commands", "client_commands"):
+            old_defs = cls.__dict__.get(old_defs_name, {})
             counts = collections.Counter(d.name for d in old_defs.values())
 
             if len(counts) != sum(counts.values()):
@@ -472,10 +479,14 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
                 if isinstance(definition, foundation.ZCLCommandDef):
                     setattr(defs, definition.name, definition.with_compiled_schema())
 
+        attribute_defs = list(cls.AttributeDefs)
+        client_command_defs = list(cls.ClientCommandDefs)
+        server_command_defs = list(cls.ServerCommandDefs)
+
         # Create a way to look up attributes (with manufacturer_code) internally
         cls._attributes_by_id = {}
 
-        for attr_def in cls.AttributeDefs:
+        for attr_def in attribute_defs:
             if attr_def.id not in cls._attributes_by_id:
                 cls._attributes_by_id[attr_def.id] = {True: {}, False: {}, None: {}}
 
@@ -485,13 +496,13 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
             )
 
         # Recreate the old structures using the new-style definitions
-        cls.attributes = {attr.id: attr for attr in cls.AttributeDefs}
-        cls.client_commands = {cmd.id: cmd for cmd in cls.ClientCommandDefs}
-        cls.server_commands = {cmd.id: cmd for cmd in cls.ServerCommandDefs}
-        cls.attributes_by_name = {attr.name: attr for attr in cls.AttributeDefs}
+        cls.attributes = {attr.id: attr for attr in attribute_defs}
+        cls.client_commands = {cmd.id: cmd for cmd in client_command_defs}
+        cls.server_commands = {cmd.id: cmd for cmd in server_command_defs}
+        cls.attributes_by_name = {attr.name: attr for attr in attribute_defs}
 
         all_cmds: Iterable[foundation.ZCLCommandDef] = itertools.chain(
-            cls.ClientCommandDefs, cls.ServerCommandDefs
+            client_command_defs, server_command_defs
         )
         cls.commands_by_name = {cmd.name: cmd for cmd in all_cmds}
 
