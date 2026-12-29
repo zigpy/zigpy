@@ -194,6 +194,62 @@ async def test_initialize_read_ota_unsupported(
     assert dev.manufacturer == "Manufacturer"
 
 
+@pytest.mark.parametrize("failed_read", ["model", "ota"])
+@pytest.mark.parametrize("retry", ["packet", "rejoin"])
+@pytest.mark.parametrize(
+    "poll_error", [None, TimeoutError, zigpy.exceptions.DeliveryError("Bind failed")]
+)
+async def test_retry_late_interview_failure(app, failed_read, retry, poll_error):
+    """Traffic retries discovery even when all endpoints are already known."""
+    dev = app.add_device(nwk=0x1234, ieee=t.EUI64.convert("aa:bb:cc:dd:ee:ff:00:11"))
+    dev.node_desc = make_node_desc()
+    ep = dev.add_endpoint(1)
+    ep.status = endpoint.Status.ZDO_INIT
+    ota = ep.add_output_cluster(Ota.cluster_id)
+
+    model = ("Model", "Manufacturer")
+    with (
+        patch.object(
+            ep,
+            "get_model_info",
+            side_effect=[TimeoutError(), model] if failed_read == "model" else [model],
+        ),
+        patch.object(
+            ota,
+            "read_attributes",
+            side_effect=[TimeoutError(), ({}, {})]
+            if failed_read == "ota"
+            else [({}, {})],
+        ),
+        patch.object(ota, "image_notify", AsyncMock(), create=True),
+    ):
+        await dev.initialize()
+        app.device_initialized.assert_not_called()
+        assert not dev.is_initialized
+
+        dev.begin_fast_polling = AsyncMock(side_effect=poll_error)
+        if retry == "rejoin":
+            app.handle_join(nwk=dev.nwk, ieee=dev.ieee, parent_nwk=0)
+        else:
+            ep.add_input_cluster(Basic.cluster_id)
+            app.packet_received(
+                t.ZigbeePacket(
+                    src=t.AddrModeAddress(t.AddrMode.NWK, dev.nwk),
+                    dst=t.AddrModeAddress(t.AddrMode.NWK, 0),
+                    src_ep=1,
+                    dst_ep=1,
+                    profile_id=260,
+                    cluster_id=Basic.cluster_id,
+                    data=t.SerializableBytes(b"\x18\x01\x0a\x01\x00\x20\x01"),
+                )
+            )
+        await dev._initialize_task
+
+    dev.begin_fast_polling.assert_awaited_once_with()
+    app.device_initialized.assert_called_once_with(dev)
+    assert dev.is_initialized
+
+
 async def test_initialize_fail(dev):
     async def mockrequest(nwk, tries=None, delay=None):
         return [1, dev.nwk, []]
