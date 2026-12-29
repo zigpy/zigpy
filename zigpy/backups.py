@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import dataclasses
 from datetime import UTC, datetime
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import zigpy.config as conf
 import zigpy.state
@@ -19,6 +18,8 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 BACKUP_FORMAT_VERSION = 1
+
+AddressT = TypeVar("AddressT", t.NWK, t.EUI64)
 
 
 @dataclasses.dataclass
@@ -97,32 +98,26 @@ class NetworkBackup(t.BaseDataclassMixin):
                     BACKUP_FORMAT_VERSION,
                 )
 
+            node_info = obj["node_info"]
+
             # Version 1 introduced the `model`, `manufacturer`, and `version` fields
             if version == 0:
-                obj = copy.deepcopy(obj)
+                node_info = {
+                    **node_info,
+                    "model": None,
+                    "manufacturer": None,
+                    "version": None,
+                }
 
-                obj["node_info"]["model"] = None
-                obj["node_info"]["manufacturer"] = None
-                obj["node_info"]["version"] = None
-                version = 1
-
-            # Incrementing the version number raised an assertion error in older
-            # versions of zigpy. The backup format version will be incremented from 1
-            # to 2 in 2025.12.0, to allow one release cycle to pass before making a
-            # backwards-incompatible breaking change.
-            if "route_table" not in obj["network_info"]:
-                obj = copy.deepcopy(obj)
-                obj["network_info"]["route_table"] = {}
-
-            if "tx_power" not in obj["network_info"]:
-                obj = copy.deepcopy(obj)
-                obj["network_info"]["tx_power"] = None
+            # These were added later, without incrementing the version number: older
+            # versions of zigpy raise an assertion error for an unknown version
+            network_info = {"route_table": {}, "tx_power": None, **obj["network_info"]}
 
             return cls(
                 version=BACKUP_FORMAT_VERSION,
                 backup_time=datetime.fromisoformat(obj["backup_time"]),
-                network_info=zigpy.state.NetworkInfo.from_dict(obj["network_info"]),
-                node_info=zigpy.state.NodeInfo.from_dict(obj["node_info"]),
+                network_info=zigpy.state.NetworkInfo.from_dict(network_info),
+                node_info=zigpy.state.NodeInfo.from_dict(node_info),
             )
         else:
             raise ValueError(f"Invalid network backup object: {obj!r}")
@@ -244,6 +239,17 @@ class BackupManager(ListenableMixin):
         return self.backups[key]
 
 
+def _to_hex(value: t.NWK | t.EUI64) -> str:
+    """Convert an address to big-endian hex, as in an Open Coordinator Backup."""
+    return value.serialize()[::-1].hex()
+
+
+def _from_hex(cls: type[AddressT], text: str) -> AddressT:
+    """Parse an address from the big-endian hex of an Open Coordinator Backup."""
+    value, _ = cls.deserialize(bytes.fromhex(text)[::-1])
+    return value
+
+
 def _network_backup_to_open_coordinator_backup(backup: NetworkBackup) -> dict[str, Any]:
     """Converts a `NetworkBackup` to an Open Coordinator Backup-compatible dictionary."""
 
@@ -254,15 +260,15 @@ def _network_backup_to_open_coordinator_backup(backup: NetworkBackup) -> dict[st
 
     for ieee, nwk in network_info.nwk_addresses.items():
         devices[ieee] = {
-            "ieee_address": ieee.serialize()[::-1].hex(),
-            "nwk_address": nwk.serialize()[::-1].hex(),
+            "ieee_address": _to_hex(ieee),
+            "nwk_address": _to_hex(nwk),
             "is_child": False,
         }
 
     for ieee in network_info.children:
         if ieee not in devices:
             devices[ieee] = {
-                "ieee_address": ieee.serialize()[::-1].hex(),
+                "ieee_address": _to_hex(ieee),
                 "nwk_address": None,
                 "is_child": True,
             }
@@ -272,7 +278,7 @@ def _network_backup_to_open_coordinator_backup(backup: NetworkBackup) -> dict[st
     for key in network_info.key_table:
         if key.partner_ieee not in devices:
             devices[key.partner_ieee] = {
-                "ieee_address": key.partner_ieee.serialize()[::-1].hex(),
+                "ieee_address": _to_hex(key.partner_ieee),
                 "nwk_address": None,
                 "is_child": False,
             }
@@ -291,8 +297,8 @@ def _network_backup_to_open_coordinator_backup(backup: NetworkBackup) -> dict[st
             "internal": {
                 "creation_time": backup.backup_time.isoformat(),
                 "node": {
-                    "ieee": node_info.ieee.serialize()[::-1].hex(),
-                    "nwk": node_info.nwk.serialize()[::-1].hex(),
+                    "ieee": _to_hex(node_info.ieee),
+                    "nwk": _to_hex(node_info.nwk),
                     "type": zigpy.state.LOGICAL_TYPE_TO_JSON[node_info.logical_type],
                     "model": node_info.model,
                     "manufacturer": node_info.manufacturer,
@@ -303,14 +309,11 @@ def _network_backup_to_open_coordinator_backup(backup: NetworkBackup) -> dict[st
                         "key": network_info.tc_link_key.key.serialize().hex(),
                         "frame_counter": network_info.tc_link_key.tx_counter,
                     },
-                    "tc_address": network_info.tc_link_key.partner_ieee.serialize()[
-                        ::-1
-                    ].hex(),
-                    "nwk_manager": network_info.nwk_manager_id.serialize()[::-1].hex(),
+                    "tc_address": _to_hex(network_info.tc_link_key.partner_ieee),
+                    "nwk_manager": _to_hex(network_info.nwk_manager_id),
                 },
                 "link_key_seqs": {
-                    key.partner_ieee.serialize()[::-1].hex(): key.seq
-                    for key in network_info.key_table
+                    _to_hex(key.partner_ieee): key.seq for key in network_info.key_table
                 },
                 "route_table": {
                     str(t.NWK(dst))[2:]: str(t.NWK(next_hop))[2:]
@@ -321,9 +324,9 @@ def _network_backup_to_open_coordinator_backup(backup: NetworkBackup) -> dict[st
             },
         },
         "stack_specific": network_info.stack_specific,
-        "coordinator_ieee": node_info.ieee.serialize()[::-1].hex(),
-        "pan_id": network_info.pan_id.serialize()[::-1].hex(),
-        "extended_pan_id": network_info.extended_pan_id.serialize()[::-1].hex(),
+        "coordinator_ieee": _to_hex(node_info.ieee),
+        "pan_id": _to_hex(network_info.pan_id),
+        "extended_pan_id": _to_hex(network_info.extended_pan_id),
         "nwk_update_id": network_info.nwk_update_id,
         "security_level": network_info.security_level,
         "channel": network_info.channel,
@@ -346,7 +349,7 @@ def _open_coordinator_backup_to_network_backup(obj: dict[str, Any]) -> NetworkBa
     node_meta = internal.get("node", {})
 
     if "nwk" in node_meta:
-        node_info.nwk, _ = t.NWK.deserialize(bytes.fromhex(node_meta["nwk"])[::-1])
+        node_info.nwk = _from_hex(t.NWK, node_meta["nwk"])
     else:
         node_info.nwk = t.NWK(0x0000)
 
@@ -355,9 +358,7 @@ def _open_coordinator_backup_to_network_backup(obj: dict[str, Any]) -> NetworkBa
     ]
 
     # Should be identical to `metadata.internal.node.ieee`
-    node_info.ieee, _ = t.EUI64.deserialize(
-        bytes.fromhex(obj["coordinator_ieee"])[::-1]
-    )
+    node_info.ieee = _from_hex(t.EUI64, obj["coordinator_ieee"])
     node_info.model = node_meta.get("model")
     node_info.manufacturer = node_meta.get("manufacturer")
     node_info.version = node_meta.get("version")
@@ -377,18 +378,14 @@ def _open_coordinator_backup_to_network_backup(obj: dict[str, Any]) -> NetworkBa
             "tx_power",
         )
     }
-    network_info.pan_id, _ = t.NWK.deserialize(bytes.fromhex(obj["pan_id"])[::-1])
-    network_info.extended_pan_id, _ = t.EUI64.deserialize(
-        bytes.fromhex(obj["extended_pan_id"])[::-1]
-    )
+    network_info.pan_id = _from_hex(t.NWK, obj["pan_id"])
+    network_info.extended_pan_id = _from_hex(t.EUI64, obj["extended_pan_id"])
     network_info.nwk_update_id = obj["nwk_update_id"]
 
     network_meta = internal.get("network", {})
 
     if "nwk_manager" in network_meta:
-        network_info.nwk_manager_id, _ = t.NWK.deserialize(
-            bytes.fromhex(network_meta["nwk_manager"])[::-1]
-        )
+        network_info.nwk_manager_id = _from_hex(t.NWK, network_meta["nwk_manager"])
     else:
         network_info.nwk_manager_id = t.NWK(0x0000)
 
@@ -408,8 +405,8 @@ def _open_coordinator_backup_to_network_backup(obj: dict[str, Any]) -> NetworkBa
         network_info.tc_link_key.tx_counter = network_meta["tc_link_key"].get(
             "frame_counter", 0
         )
-        network_info.tc_link_key.partner_ieee, _ = t.EUI64.deserialize(
-            bytes.fromhex(network_meta["tc_address"])[::-1]
+        network_info.tc_link_key.partner_ieee = _from_hex(
+            t.EUI64, network_meta["tc_address"]
         )
     else:
         network_info.tc_link_key.key = conf.CONF_NWK_TC_LINK_KEY_DEFAULT
@@ -426,22 +423,17 @@ def _open_coordinator_backup_to_network_backup(obj: dict[str, Any]) -> NetworkBa
     network_info.nwk_addresses = {}
 
     for device in obj["devices"]:
-        if device["nwk_address"] is not None:
-            # zfill(4) is used because Z2M backups include 0x0ABC as `abc`, not `0abc`
-            nwk, _ = t.NWK.deserialize(
-                bytes.fromhex(device["nwk_address"].zfill(4))[::-1]
-            )
-        else:
-            nwk = None
-
-        ieee, _ = t.EUI64.deserialize(bytes.fromhex(device["ieee_address"])[::-1])
+        ieee = _from_hex(t.EUI64, device["ieee_address"])
 
         # The `is_child` key is currently optional
         if device.get("is_child", True):
             network_info.children.append(ieee)
 
-        if nwk is not None:
-            network_info.nwk_addresses[ieee] = nwk
+        if device["nwk_address"] is not None:
+            # zfill(4) is used because Z2M backups include 0x0ABC as `abc`, not `0abc`
+            network_info.nwk_addresses[ieee] = _from_hex(
+                t.NWK, device["nwk_address"].zfill(4)
+            )
 
         if "link_key" in device:
             key = zigpy.state.Key()
@@ -450,22 +442,17 @@ def _open_coordinator_backup_to_network_backup(obj: dict[str, Any]) -> NetworkBa
             key.rx_counter = device["link_key"]["rx_counter"]
             key.partner_ieee = ieee
 
-            try:
-                key.seq = obj["metadata"]["internal"]["link_key_seqs"][
-                    device["ieee_address"]
-                ]
-            except KeyError:
-                key.seq = 0
+            key.seq = internal.get("link_key_seqs", {}).get(device["ieee_address"], 0)
 
             network_info.key_table.append(key)
 
         # XXX: Devices that are not children, have no NWK address, and have no link key
         #      are effectively ignored, since there is no place to write them
 
-    for dst, next_hop in obj["metadata"]["internal"].get("route_table", {}).items():
+    for dst, next_hop in internal.get("route_table", {}).items():
         network_info.route_table[t.NWK.convert(dst)] = t.NWK.convert(next_hop)
 
-    network_info.tx_power = obj["metadata"]["internal"].get("tx_power")
+    network_info.tx_power = internal.get("tx_power")
 
     if "date" in internal:
         # Z2M format

@@ -387,3 +387,13 @@ async def test_restore_backup_create_new(app, backup):
     await backups.restore_backup(backup, create_new=False)
     app.write_network_info.assert_called_once()
     backups.create_backup.assert_not_called()  # Won't be called
+
+
+def test_open_coordinator_backup_without_internal_metadata(backup):
+    obj = backup.as_open_coordinator_json()
+    del obj["metadata"]["internal"]
+
+    parsed = zigpy.backups.NetworkBackup.from_dict(obj)
+    assert parsed.network_info.network_key.key == backup.network_info.network_key.key
+    assert parsed.network_info.route_table == {}
+    assert parsed.network_info.tx_power is None
