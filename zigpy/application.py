@@ -380,10 +380,23 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         if uninitialized_packet_handler is not None:
             app.register_uninitialized_packet_handler(uninitialized_packet_handler)
 
-        await app._load_db()
+        try:
+            await app._load_db()
 
-        if start_radio:
-            await app.startup(auto_form=auto_form)
+            if start_radio:
+                await app.startup(auto_form=auto_form)
+        except (Exception, asyncio.CancelledError):
+            # The caller never gets `app`, so it can't shut it down: close the database
+            # here, or its worker thread keeps running. On cancellation, `startup()`
+            # hasn't disconnected from the radio either
+            try:
+                await app.shutdown()
+            except Exception:  # noqa: BLE001
+                LOGGER.warning(
+                    "Failed to shut down after a failed start", exc_info=True
+                )
+
+            raise
 
         return app
 
