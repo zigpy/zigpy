@@ -91,6 +91,12 @@ def _convert_attribute_value(attr_def: ZCLAttributeDef, type_value: TypeValue) -
 
         return value
 
+    # `bytes(n)` would create `n` zero bytes
+    if isinstance(type_value.value, int) and issubclass(attr_def.type, bytes):
+        raise ValueError(  # noqa: TRY004
+            f"{type_value!r} does not fit {attr_def.type!r}"
+        )
+
     return attr_def.type(type_value.value)
 
 

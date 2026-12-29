@@ -2362,6 +2362,8 @@ async def test_typed_attribute_value_type_mismatch(tmp_path, attr_id) -> None:
         # Not a member of `t.Bool` or of an enum
         (Basic.AttributeDefs.device_enabled.id, DataTypeId.string, b"\x03abc"),
         (Basic.AttributeDefs.power_source.id, DataTypeId.string, b"\x03abc"),
+        # An integer for an octet string
+        (Basic.AttributeDefs.product_code.id, DataTypeId.uint8, b"\x05"),
         # Written for a definition without a ZCL data type
         (Basic.AttributeDefs.zcl_version.id, DataTypeId.unk, b"\x01\x02"),
         (0x7777, DataTypeId.unk, b"\x01\x02"),
