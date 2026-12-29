@@ -11,7 +11,7 @@ Zigbee stacks and hardware from many different hardware chip manufacturers are s
 
 zigpy contains common code implementing ZCL (Zigbee Cluster Library) and ZDO (Zigbee Device Object) application state management which is being used by various radio libraries implementing the actual interface with the radio modules from different manufacturers. The separate radio libraries interface with radio hardware adapters/modules over USB and GPIO using different native UART serial protocols.
 
-The **[ZHA integration component for Home Assistant](https://www.home-assistant.io/integrations/zha/)**, the [Zigbee Plugin for Domoticz](https://www.domoticz.com/wiki/ZigbeeForDomoticz), and the [Zigbee Plugin for Jeedom](https://doc.jeedom.com/en_US/plugins/automation%20protocol/zigbee/) (competing open-source home automation software) are all using [zigpy libraries](https://github.com/zigpy/) as dependencies, as such they could be used as references of different implementations if looking to integrate a Zigbee solution into your application.
+The **[ZHA integration component for Home Assistant](https://www.home-assistant.io/integrations/zha/)**, the [Zigbee Plugin for Domoticz](https://wiki.domoticz.com/ZigbeeForDomoticz), and the [Zigbee Plugin for Jeedom](https://www.jeedom.com/) (competing open-source home automation software) are all using [zigpy libraries](https://github.com/zigpy/) as dependencies, as such they could be used as references of different implementations if looking to integrate a Zigbee solution into your application.
 
 [![Zigpy - A library from the Open Home Foundation](https://www.openhomefoundation.org/badges/zigpy.png)](https://www.openhomefoundation.org/)
 
@@ -19,7 +19,7 @@ The **[ZHA integration component for Home Assistant](https://www.home-assistant.
 
 zigpy have ability to download and perform Zigbee OTAU (Over-The-Air Updates) of Zigbee devices firmware. The Zigbee OTA update firmware image files should conform to standard Zigbee OTA format and OTA provider source URLs need to be published for public availability. Updates from a local OTA update directory also is also supported and can be used as an option for offline firmware updates if user provide correct Zigbee OTA formatted firmware files themselves.
 
-Support for automatic download from existing online OTA providers in zigpy OTA provider code is currently only available for IKEA, Inovelli, LEDVANCE/OSRAM, SONOFF/ITEAD, and ThirdReality (3reality) devices. Support for additional OTA providers for other manufacturers devices could be added to zigpy in the future, if device manufacturers publish their firmware images publicly and developers contribute the needed download code for them.
+By default, zigpy uses the firmware listed in the [zigpy-ota](https://github.com/zigpy/zigpy-ota) repository, where manufacturers and users can submit it, and the firmware that LEDVANCE/OSRAM and SONOFF/ITEAD publish. The OTA provider of IKEA and the [Zigbee2MQTT OTA repository](https://github.com/Koenkk/zigbee-OTA) can be enabled as well.
 
 ## How to install and test, report bugs, or contribute to this project
 
@@ -33,7 +33,7 @@ You can contribute to this project either as an end-user, a tester (advanced use
 
 ## Compatible Zigbee coordinator hardware
 
-Radio libraries for zigpy are separate projects with their own repositories and include **[bellows](https://github.com/zigpy/bellows)** (for communicating with Silicon Labs EmberZNet based radios), **[zigpy-deconz](https://github.com/zigpy/zigpy-deconz)** (for communicating with deCONZ based radios from Dresden Elektronik), and **[zigpy-xbee](https://github.com/zigpy/zigpy-xbee)** (for communicating with XBee based Zigbee radios), **[zigpy-zigate](https://github.com/zigpy/zigpy-zigate)** for communicating with ZiGate based radios, **[zigpy-znp](https://github.com/zha-ng/zigpy-znp)** or **[zigpy-cc](https://github.com/zigpy/zigpy-cc)** for communicating with Texas Instruments based radios that have Z-Stack ZNP coordinator firmware.
+Radio libraries for zigpy are separate projects with their own repositories and include **[bellows](https://github.com/zigpy/bellows)** (for communicating with Silicon Labs EmberZNet based radios), **[zigpy-deconz](https://github.com/zigpy/zigpy-deconz)** (for communicating with deCONZ based radios from Dresden Elektronik), and **[zigpy-xbee](https://github.com/zigpy/zigpy-xbee)** (for communicating with XBee based Zigbee radios), **[zigpy-zigate](https://github.com/zigpy/zigpy-zigate)** for communicating with ZiGate based radios, **[zigpy-znp](https://github.com/zigpy/zigpy-znp)** or **[zigpy-cc](https://github.com/zigpy/zigpy-cc)** for communicating with Texas Instruments based radios that have Z-Stack ZNP coordinator firmware.
 
 Note! zigpy supports Zigbee 3.0, but your Zigbee coordinator hardware and its firmware must also support it. Some Zigbee coordinator hardware can support Zigbee 3.0 but might ship with older firmware that does not, in which case you may want to upgrade the firmware yourself. Other Zigbee coordinator hardware may not support Zigbee 3.0 capable firmware at all, but can still be fully functional for all your other needs (this is common, as most Zigbee devices are backwards-compatible with older Zigbee profiles that are supported by almost all Zigbee coordinator hardware and firmware). Also, if you need direct Zigbee Green Power (ZGP) support, so that ZGP devices such as batteryless switches and buttons can connect directly to the Zigbee coordinator instead of through a ZGP proxy (which many Zigbee router devices and zigpy radio libraries support), be aware that direct ZGP is not supported by all zigpy radio libraries and Zigbee stacks.
 
@@ -41,7 +41,7 @@ Note! zigpy supports Zigbee 3.0, but your Zigbee coordinator hardware and its fi
 
 - **Ziggurat** (fully open-source host-side Zigbee-stack implemented in Rust) via [zigpy-ziggurat](https://github.com/zigpy/zigpy-ziggurat) library for zigpy.
 - **Silicon Labs** (EmberZNet) based Zigbee radios using the EZSP protocol via the [bellows](https://github.com/zigpy/bellows) library for zigpy.
-- **Texas Instruments** based Zigbee radios with all compatible Z-Stack firmware via the [zigpy-znp](https://github.com/zha-ng/zigpy-znp) library for zigpy.
+- **Texas Instruments** based Zigbee radios with all compatible Z-Stack firmware via the [zigpy-znp](https://github.com/zigpy/zigpy-znp) library for zigpy.
 - **dresden elektronik** deCONZ based Zigbee radios via the [zigpy-deconz](https://github.com/zigpy/zigpy-deconz) library for zigpy.
 - **Digi XBee** based Zigbee radios via the [zigpy-xbee](https://github.com/zigpy/zigpy-xbee) library for zigpy.
 - **ZiGate** based Zigbee radios via the [zigpy-zigate](https://github.com/zigpy/zigpy-zigate) library for zigpy.
