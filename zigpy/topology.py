@@ -17,6 +17,9 @@ import zigpy.zdo.types as zdo_t
 
 LOGGER = logging.getLogger(__name__)
 REQUEST_DELAY = (1.0, 1.5)
+# Upper bound for a single unknown-device discovery broadcast. Without it, a
+# radio library that never completes the send wedges the whole topology scan.
+DISCOVER_TIMEOUT = 10.0
 
 if typing.TYPE_CHECKING:
     import zigpy.application
@@ -248,5 +251,11 @@ class Topology(zigpy.util.ListenableMixin):
         # Try to discover any unknown devices
         for nwk in unknown_nwks:
             LOGGER.debug("Found unknown device nwk=%s", nwk)
-            await self._app._discover_unknown_device(nwk)
+            try:
+                async with asyncio.timeout(DISCOVER_TIMEOUT):
+                    await self._app._discover_unknown_device(nwk)
+            except TimeoutError:
+                LOGGER.debug(
+                    "Timed out discovering unknown device nwk=%s, skipping it", nwk
+                )
             await asyncio.sleep(random.uniform(*REQUEST_DELAY))
