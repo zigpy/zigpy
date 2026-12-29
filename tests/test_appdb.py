@@ -731,6 +731,16 @@ async def test_topology(tmp_path):
 
     await app2.shutdown()
 
+    # The routes of a removed device stay in the database, but are not loaded
+    app3 = await make_app_with_db(db)
+    await app3._dblistener._remove_device(app3.get_device(ieee))
+    await app3.shutdown()
+
+    app4 = await make_app_with_db(db)
+    assert ieee not in app4.topology.neighbors
+    assert ieee not in app4.topology.routes
+    await app4.shutdown()
+
 
 @patch("zigpy.device.Device.schedule_initialize", new=mock_dev_init(True))
 async def test_device_rejoin(tmp_path):

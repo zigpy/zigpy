@@ -306,6 +306,48 @@ async def test_scan_coordinator(topology) -> None:
 
 
 @mock.patch("zigpy.application.ControllerApplication._discover_unknown_device")
+async def test_scan_forgets_removed_devices(
+    discover_unknown_device, topology, make_initialized_device
+) -> None:
+    dev = make_initialized_device(topology._app)
+    removed = make_initialized_device(topology._app)
+
+    with (
+        patch_device_tables(
+            dev,
+            neighbors=[make_neighbor(ieee=make_ieee(2), nwk=0xFF00)],
+            routes=[make_route(dest_nwk=0xFF01, next_hop=dev.nwk)],
+        ),
+        patch_device_tables(
+            removed,
+            neighbors=[make_neighbor(ieee=make_ieee(3), nwk=0xFF02)],
+            routes=[make_route(dest_nwk=0xFF03, next_hop=dev.nwk)],
+        ),
+    ):
+        await topology.scan()
+        assert {c.args[0] for c in discover_unknown_device.mock_calls} == {
+            0xFF00,
+            0xFF01,
+            0xFF02,
+            0xFF03,
+        }
+
+        # Only the tables of devices that still exist are searched
+        discover_unknown_device.reset_mock()
+        del topology._app.devices[removed.ieee]
+        await topology.scan()
+
+    assert {c.args[0] for c in discover_unknown_device.mock_calls} == {0xFF00, 0xFF01}
+    assert removed.ieee not in topology.neighbors
+    assert removed.ieee not in topology.routes
+
+    # Existing devices keep their tables if only others are scanned
+    await topology.scan(devices=[])
+    assert topology.neighbors[dev.ieee]
+    assert topology.routes[dev.ieee]
+
+
+@mock.patch("zigpy.application.ControllerApplication._discover_unknown_device")
 async def test_discover_new_devices(
     discover_unknown_device, topology, make_initialized_device
 ) -> None:
