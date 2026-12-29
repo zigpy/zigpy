@@ -150,8 +150,10 @@ async def test_request_change_profileid(ep):
     await ep.request(0x1000, 10, b"")
     ep.profile_id = 260
     await ep.request(0x1000, 11, b"")
-    assert ep._device.request.call_count == 3
-    assert ep._device.request.await_count == 3
+
+    # Only LightLink commands are sent with the ZLL profile
+    profiles = [c.kwargs["profile"] for c in ep._device.request.await_args_list]
+    assert profiles == [260, 49246, 260]
 
 
 async def test_reply(ep):

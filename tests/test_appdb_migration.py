@@ -18,6 +18,7 @@ import zigpy.endpoint
 from zigpy.profiles import zha as zha_profile
 import zigpy.types as t
 import zigpy.zcl
+from zigpy.zcl import ClusterType
 from zigpy.zcl.clusters.general import Basic
 from zigpy.zcl.clusters.smartenergy import Metering
 from zigpy.zcl.foundation import BaseAttributeDefs, Status, ZCLAttributeDef
@@ -510,6 +511,83 @@ async def test_migrate_tables_integrity_error_raises(tmp_path):
         await app._dblistener._migrate_tables({"src_v1": "dst_v2"})
 
     await app.shutdown()
+
+
+@pytest.mark.parametrize("version", range(5, zigpy.appdb.DB_VERSION))
+async def test_migration_keeps_rows_of_every_table(app, tmp_path, version):
+    """A row of every table reaches the current schema, whatever the old version."""
+    db_path = str(tmp_path / "test.db")
+    renamed_tables = {
+        "devices": "zigbee_devices",
+        "in_clusters": "clusters",
+        "out_clusters": "clusters",
+        "unsupported_attributes": "attributes_cache",
+    }
+    renamed_columns = {"cluster": "cluster_id", "attrid": "attr_id"}
+    cluster_types = {
+        "in_clusters": ClusterType.Server,
+        "out_clusters": ClusterType.Client,
+    }
+
+    def get_columns(table: str) -> dict[str, str]:
+        rows = conn.execute(f"PRAGMA table_info({table})")
+        return {name: sql_type for _, name, sql_type, *_ in rows}
+
+    with contextlib.closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.executescript(zigpy.appdb_schemas.SCHEMAS[version])
+        old_tables = [
+            name
+            for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master"
+                " WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        ]
+
+        for table in old_tables:
+            row = {
+                name: "00:11:22:33:44:55:66:77" if sql_type == "ieee" else 1
+                for name, sql_type in get_columns(table).items()
+            }
+            # `last_seen` changed its unit in v9
+            if "last_seen" in row:
+                row["last_seen"] = 0
+
+            # These share a table with other rows in newer schemas, so tell them apart
+            if table.startswith("out_clusters"):
+                row["cluster"] = 2
+            elif table.startswith("unsupported_attributes"):
+                row["attrid" if "attrid" in row else "attr_id"] = 2
+
+            conn.execute(
+                f"INSERT INTO {table} ({', '.join(row)})"
+                f" VALUES ({', '.join('?' * len(row))})",
+                list(row.values()),
+            )
+
+    listener = await zigpy.appdb.PersistingListener.new(db_path, app)
+    await listener.shutdown()
+
+    # The old tables are kept, so the rows can be compared within the database
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        for old_table in old_tables:
+            name = old_table.removesuffix(f"_v{version}")
+            new_table = f"{renamed_tables.get(name, name)}{zigpy.appdb.DB_V}"
+            columns = {
+                old: renamed_columns.get(old, old)
+                for old in get_columns(old_table)
+                if renamed_columns.get(old, old) in get_columns(new_table)
+            }
+            old_rows = conn.execute(f"SELECT {', '.join(columns)} FROM {old_table}")
+            query = f"SELECT {', '.join(columns.values())} FROM {new_table}"
+
+            # The type is a column of the new table, not a table of its own
+            if name in cluster_types:
+                query += f" WHERE cluster_type = {cluster_types[name]:d}"
+
+            new_rows = conn.execute(query)
+
+            assert set(old_rows) <= set(new_rows), old_table
 
 
 async def test_last_seen_initial_migration(test_db):

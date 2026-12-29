@@ -381,6 +381,12 @@ async def test_restore_backup_create_new(app, backup):
     app.write_network_info.assert_called_once()
     backups.create_backup.assert_called_once()
 
+    # Devices ignore packets with a frame counter they have seen before, so the restored
+    # network continues with a higher one
+    info = app.write_network_info.mock_calls[0].kwargs["network_info"]
+    old_key = backup.network_info.network_key
+    assert info.network_key == old_key.replace(tx_counter=old_key.tx_counter + 10000)
+
     app.write_network_info.reset_mock()
     backups.create_backup.reset_mock()
 

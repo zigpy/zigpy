@@ -177,12 +177,22 @@ async def test_remote_z2m_provider():
         assert _test_z2m_index_entry(obj, meta)
         assert isinstance(meta, providers.RemoteOtaImageMetadata)
         assert meta.url == obj.pop("url")
+        # The index links to Hue's server, which uses a self-signed certificate
+        assert meta.ssl_ctx is providers.RemoteZ2MProvider.SSL_CTX
         obj.pop("path", None)
         obj.pop("fileName", None)
         obj.pop("otaHeaderString", None)
         obj.pop("originalUrl", None)
 
         assert not obj
+
+    # The certificate is used to download the image as well
+    with aioresponses() as mock_http:
+        mock_http.get(meta.url, body=b"image")
+        assert await meta._fetch() == b"image"
+
+    [[request]] = mock_http.requests.values()
+    assert request.kwargs["ssl"] is meta.ssl_ctx
 
 
 async def test_tradfri_provider_dirigera():
@@ -671,6 +681,8 @@ async def test_zigpy_ota_provider():
     for obj, meta in zip(index_obj["firmwares"], index, strict=True):
         assert isinstance(meta, providers.RemoteOtaImageMetadata)
         assert meta.url == obj.pop("binary_url")
+        # The index links to IKEA's and Hue's servers, which use self-signed certificates
+        assert meta.ssl_ctx is providers.ZigpyOtaProvider.SSL_CTX
         assert meta.file_version == obj.pop("file_version")
         assert meta.file_size == obj.pop("file_size")
         assert meta.image_type == obj.pop("image_type")
