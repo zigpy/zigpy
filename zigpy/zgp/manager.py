@@ -17,7 +17,7 @@ from cryptography.exceptions import InvalidTag
 import zigpy.application
 from zigpy.datastructures import Debouncer
 from zigpy.device import GP_DUPLICATE_TIMEOUT, GreenPowerDevice
-from zigpy.exceptions import DeliveryError
+from zigpy.exceptions import DeliveryError, EnqueueError, NoRouteError
 from zigpy.profiles import zgp as zgp_profile
 import zigpy.types as t
 from zigpy.util import CreateTaskMixin
@@ -375,7 +375,7 @@ class GreenPowerManager(CreateTaskMixin):
         # A newer GPDF with RxAfterTx replaces the election while it waits for Dmax
         while True:
             if ieee not in self._temp_master_candidates:
-                raise DeliveryError(f"No recent GPDF with RxAfterTx from {ieee}")
+                raise NoRouteError(f"No recent GPDF with RxAfterTx from {ieee}")
 
             candidates = self._temp_master_candidates[ieee]
             elapsed = loop.time() - candidates.started
@@ -434,7 +434,7 @@ class GreenPowerManager(CreateTaskMixin):
             ]
 
         if not eligible:
-            raise DeliveryError(f"No TempMaster can transmit to {ieee}")
+            raise NoRouteError(f"No TempMaster can transmit to {ieee}")
 
         temp_master = max(
             eligible,
@@ -830,7 +830,7 @@ class GreenPowerManager(CreateTaskMixin):
         # TODO: `ResponseSchema` cannot carry an IEEE address
         if temp_master.application_id is ApplicationID.IEEE:
             if temp_master.gpp_short_addr is not None:
-                raise DeliveryError("Proxies cannot be sent GPDFs for IEEE GPDs yet")
+                raise EnqueueError("Proxies cannot be sent GPDFs for IEEE GPDs yet")
         else:
             assert temp_master.src_id is not None
 

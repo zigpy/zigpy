@@ -96,6 +96,21 @@ DEFAULT_FAST_POLL_TIMEOUT = 30
 DEFAULT_REQUEST_RETRIES = 2
 DEFAULT_REQUEST_RETRY_DELAY = 0.1
 
+# Retrying cannot succeed
+PERMANENT_REQUEST_ERRORS = (
+    zigpy.exceptions.ParsingError,
+    zigpy.exceptions.PayloadTooLongError,
+    zigpy.exceptions.NetworkDownError,
+    zigpy.exceptions.RadioNotConnectedError,
+)
+
+# Failures unrelated to routing. Any other failure forces route discovery on retry.
+ROUTE_INDEPENDENT_REQUEST_ERRORS = (
+    zigpy.exceptions.RadioBusyError,
+    zigpy.exceptions.ChannelAccessFailureError,
+    zigpy.exceptions.TransactionExpiredError,
+)
+
 AFTER_OTA_ATTR_READ_DELAY = 10
 
 # zgpDuplicateTimeout: unprotected GPDFs repeating the last MAC sequence number
@@ -1383,7 +1398,7 @@ class ZigbeeDevice(BaseDevice):
         max_attempts = retries + 1
 
         # Use a lambda so we don't leave the coroutine unawaited in case of an exception
-        send_request = lambda attempt: self._application.request(  # noqa: E731
+        send_request = lambda force_route_discovery: self._application.request(  # noqa: E731
             device=self,
             profile=profile,
             cluster=cluster,
@@ -1396,9 +1411,11 @@ class ZigbeeDevice(BaseDevice):
             extended_timeout=extended_timeout,
             ask_for_ack=ask_for_ack,
             priority=priority,
-            force_route_discovery=(attempt > 0),
+            force_route_discovery=force_route_discovery,
             **kwargs,
         )
+
+        force_route_discovery = False
 
         for attempt in range(max_attempts):
             slot_acquired = False
@@ -1408,7 +1425,7 @@ class ZigbeeDevice(BaseDevice):
                     slot_acquired = True
 
                     if not expect_reply:
-                        await send_request(attempt=attempt)
+                        await send_request(force_route_discovery)
                         return None
 
                     assert rsp_key is not None
@@ -1419,16 +1436,16 @@ class ZigbeeDevice(BaseDevice):
                     self._requests[rsp_key] = future
 
                     try:
-                        await send_request(attempt=attempt)
+                        await send_request(force_route_discovery)
                         async with asyncio_timeout(timeout):
                             return await future
                     finally:
                         if not future.done():
                             future.cancel()
                         self._requests.pop(rsp_key, None)
-            except zigpy.exceptions.ParsingError:
+            except PERMANENT_REQUEST_ERRORS:
                 raise
-            except Exception:
+            except Exception as exc:
                 if not slot_acquired:
                     # Failed while waiting in the queue, e.g. `cancel_waiting()` when
                     # the device left or re-joined. Retrying would only re-queue it.
@@ -1444,7 +1461,18 @@ class ZigbeeDevice(BaseDevice):
                 if attempt >= max_attempts - 1:
                     raise
 
-                await asyncio.sleep(retry_delay)
+                force_route_discovery = not isinstance(
+                    exc, ROUTE_INDEPENDENT_REQUEST_ERRORS
+                )
+
+                if (
+                    isinstance(exc, zigpy.exceptions.RadioBusyError)
+                    and exc.retry_in is not None
+                ):
+                    await asyncio.sleep(exc.retry_in.total_seconds())
+                else:
+                    await asyncio.sleep(retry_delay)
+
                 continue
 
     def handle_message(

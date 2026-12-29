@@ -16,6 +16,7 @@ from zigpy.datastructures import RequestLimiter
 import zigpy.device
 import zigpy.endpoint
 from zigpy.exceptions import (
+    ChannelAccessFailureError,
     DeliveryError,
     NetworkNotFormed,
     NetworkSettingsInconsistent,
@@ -1585,11 +1586,16 @@ async def test_energy_scan_not_implemented(app):
     assert results == dict.fromkeys(range(11, 26 + 1), 0)
 
 
-async def test_startup_broadcast_failure_due_to_interference(app, caplog):
-    err = DeliveryError(
-        "Failed to deliver packet: <TXStatus.MAC_CHANNEL_ACCESS_FAILURE: 225>", 225
-    )
-
+@pytest.mark.parametrize(
+    "err",
+    [
+        DeliveryError(
+            "Failed to deliver packet: <TXStatus.MAC_CHANNEL_ACCESS_FAILURE: 225>", 225
+        ),
+        ChannelAccessFailureError("Failed to deliver packet: CCA_FAILURE"),
+    ],
+)
+async def test_startup_broadcast_failure_due_to_interference(app, caplog, err):
     with mock.patch.object(app, "permit", side_effect=err):
         with caplog.at_level(logging.WARNING):
             await app.startup()
