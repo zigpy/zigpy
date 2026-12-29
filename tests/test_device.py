@@ -36,6 +36,9 @@ from zigpy.zdo import types as zdo_t
 
 from .async_mock import AsyncMock, MagicMock, patch, sentinel
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 
 @pytest.fixture
 def dev(monkeypatch, app_mock):
@@ -2791,7 +2794,7 @@ async def test_request_retry_delay_releases_concurrency(app) -> None:
         # *before* the delay, not held during it.
         async with asyncio.timeout(1):
             while len(app.send_packet.mock_calls) < len(tasks):
-                await asyncio.sleep(0)
+                await asyncio.sleep(0.01)
 
         assert len(app.send_packet.mock_calls) == len(tasks)
 
@@ -2829,7 +2832,7 @@ async def test_request_cancelled_while_waiting_is_not_retried(app) -> None:
 
         async with asyncio.timeout(1):
             while dev._concurrent_requests_semaphore.waiting_requests < len(tasks):
-                await asyncio.sleep(0)
+                await asyncio.sleep(0.01)
 
         dev._concurrent_requests_semaphore.cancel_waiting(
             zigpy.exceptions.DeliveryError("Device has re-joined the network")

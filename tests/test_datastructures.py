@@ -6,6 +6,9 @@ import pytest
 
 from zigpy import datastructures
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 
 async def test_dynamic_bounded_semaphore_simple_locking():
     """Test simple, serial locking/unlocking."""
@@ -436,12 +439,12 @@ async def test_debouncer():
     assert debouncer.is_filtered(obj2)
     assert repr(debouncer) == "<Debouncer [tracked:2]>"
 
-    await asyncio.sleep(0.1)
+    await asyncio.sleep(0.11)
     assert not debouncer.is_filtered(obj1)
     assert debouncer.is_filtered(obj2)
     assert repr(debouncer) == "<Debouncer [tracked:1]>"
 
-    await asyncio.sleep(0.1)
+    await asyncio.sleep(0.11)
     assert not debouncer.is_filtered(obj1)
     assert not debouncer.is_filtered(obj2)
     assert repr(debouncer) == "<Debouncer [tracked:0]>"

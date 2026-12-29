@@ -13,6 +13,9 @@ import zigpy.device
 import zigpy.ota
 import zigpy.types as t
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 async def test_ota_disabled_legacy(tmp_path: pathlib.Path) -> None:

@@ -67,6 +67,9 @@ from zigpy.zgp.types import (
 )
 from zigpy.zgp.util import derive_alias, synthetic_ieee
 
+# Waiting does not take real time
+pytestmark = pytest.mark.looptime
+
 ENCRYPTED_KEY, _mic = encrypt_security_key(0x11223344, KEY)
 KEY_MIC = int.from_bytes(_mic, "little")
 
@@ -838,6 +841,7 @@ async def extend_window(manager, frozen) -> None:
     await advance(frozen, 45)
 
 
+@pytest.mark.looptime(False)  # Uses the frozen clock
 @pytest.mark.parametrize(
     ("change_window", "commissioned"),
     [
@@ -1595,6 +1599,7 @@ async def test_temp_master_election_direct_sink(app_base, temp_master):
     assert sent_command(packet, ResponseSchema).temp_master_short_addr == temp_master
 
 
+@pytest.mark.looptime(False)  # Uses the frozen clock
 @pytest.mark.parametrize(
     ("delay", "temp_master"),
     [(0.05, 0x2222), (0.15, 0x1111)],
