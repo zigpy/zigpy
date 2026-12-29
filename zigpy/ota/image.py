@@ -135,6 +135,12 @@ class OTAImageHeader(t.Struct):
                 f"Wrong magic number for OTA Image: {hdr.upgrade_file_id!r}"
             )
 
+        if hdr.image_size < hdr.header_length:
+            raise ValueError(
+                f"OTA image size ({hdr.image_size} bytes) is smaller than its"
+                f" header length ({hdr.header_length} bytes)"
+            )
+
         return hdr, data
 
 
@@ -378,7 +384,7 @@ def parse_ota_image(data: bytes) -> tuple[BaseOTAImage, bytes]:
         offset = int.from_bytes(data[16:20], "little")
         size = int.from_bytes(data[20:24], "little")
 
-        if len(data) <= offset + size:
+        if len(data) < offset + size:
             raise ValueError(f"Data too short to be IKEA container: {len(data)}")
 
         wrapped_data = data[offset : offset + size]

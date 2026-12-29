@@ -299,6 +299,29 @@ def test_parse_ota_ikea(image):
     assert firmware.parse_ota_image(data) == (image, b"")
 
 
+def test_parse_ota_ikea_exact_fit(image):
+    # A container that ends exactly at the end of the wrapped image (no
+    # trailing signature) still contains the whole image
+    data = wrap_ikea(image.serialize())[:-512]
+    assert firmware.parse_ota_image(data) == (image, b"")
+
+
+def test_ota_image_size_smaller_than_header_length(image):
+    # The gap covers the subelement bytes after the header: without the
+    # header check this parses as an image with no subelements instead of
+    # raising
+    image.header.header_length = image.header.image_size + len(
+        image.subelements[0].serialize()
+    )
+    data = image.header.serialize() + image.subelements[0].serialize()
+
+    with pytest.raises(ValueError, match="smaller than its header length"):
+        firmware.OTAImage.deserialize(data)
+
+    with pytest.raises(ValueError, match="smaller than its header length"):
+        firmware.parse_ota_image(data)
+
+
 def test_parse_ota_ikea_trailing(image):
     data = wrap_ikea(image.serialize() + b"trailing")
 
