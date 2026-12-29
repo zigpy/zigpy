@@ -146,6 +146,17 @@ def test_attribute_reporting_config_bad_datatype(caplog):
     assert arc3.serialize() == arc.serialize()
 
 
+def test_read_attribute_record_failure():
+    """A failed read keeps its status and has no value."""
+    orig = b"\x34\x12\x86"
+    rar, data = foundation.ReadAttributeRecord.deserialize(orig + b"\x01")
+    assert data == b"\x01"
+    assert rar.attrid == 0x1234
+    assert rar.status == foundation.Status.UNSUPPORTED_ATTRIBUTE
+    assert rar.value is None
+    assert rar.serialize() == orig
+
+
 def test_write_attribute_status_record():
     attr_id = b"\x01\x00"
     extra = b"12da-"

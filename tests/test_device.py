@@ -8,6 +8,7 @@ from unittest.mock import call
 import pytest
 
 from tests.conftest import (
+    NCP_IEEE,
     add_initialized_device,
     make_ieee,
     make_node_desc,
@@ -1738,6 +1739,92 @@ async def test_find_cluster(dev: device.Device, cluster_type: ClusterType) -> No
         assert found_cluster is in_cluster
     else:
         assert found_cluster is out_cluster
+
+
+def _receive_zdo_request(
+    app: zigpy.application.ControllerApplication, command: zdo_t.ZDOCmd, data: bytes
+) -> device.Device:
+    dev = add_initialized_device(app, nwk=0x5678, ieee=make_ieee(1))
+    app.packet_received(
+        t.ZigbeePacket(
+            src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+            src_ep=0,
+            dst=t.AddrModeAddress(
+                addr_mode=t.AddrMode.Broadcast,
+                address=t.BroadcastAddress.RX_ON_WHEN_IDLE,
+            ),
+            dst_ep=0,
+            profile_id=0,
+            cluster_id=command,
+            data=t.SerializableBytes(b"\xab" + data),
+        )
+    )
+    return dev
+
+
+@pytest.mark.parametrize(
+    ("command", "data", "rsp_command", "rsp_data", "priority"),
+    [
+        (
+            zdo_t.ZDOCmd.NWK_addr_req,
+            NCP_IEEE.serialize() + b"\x00\x00",
+            zdo_t.ZDOCmd.NWK_addr_rsp,
+            b"\x00" + NCP_IEEE.serialize() + b"\x00\x00",
+            t.PacketPriority.LOW,
+        ),
+        *[
+            (
+                zdo_t.ZDOCmd.IEEE_addr_req,
+                t.NWK(nwk).serialize() + b"\x00\x00",
+                zdo_t.ZDOCmd.IEEE_addr_rsp,
+                b"\x00" + NCP_IEEE.serialize() + b"\x00\x00",
+                t.PacketPriority.LOW,
+            )
+            for nwk in (0x0000, 0xFFFC, 0xFFFD, 0xFFFF)
+        ],
+        # A profile that isn't supported
+        (
+            zdo_t.ZDOCmd.Match_Desc_req,
+            b"\xfd\xff" + b"\x34\x12" + b"\x01\x19\x00" + b"\x00",
+            zdo_t.ZDOCmd.Match_Desc_rsp,
+            b"\x00" + b"\x00\x00" + b"\x00",
+            t.PacketPriority.CRITICAL,
+        ),
+    ],
+)
+async def test_zdo_request_reply(
+    app_mock, command, data, rsp_command, rsp_data, priority
+) -> None:
+    """The coordinator answers with its own addresses and the request's TSN."""
+    dev = _receive_zdo_request(app_mock, command, data)
+    await asyncio.sleep(0.01)
+
+    [send] = app_mock.send_packet.mock_calls
+    packet = send.args[0]
+    assert packet.dst == t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk)
+    assert (packet.src_ep, packet.dst_ep, packet.profile_id) == (0, 0, 0)
+    assert packet.cluster_id == rsp_command
+    assert packet.tsn == 0xAB
+    rsp = packet.data.serialize()
+    assert rsp.startswith(b"\xab" + rsp_data)
+    # The fields for associated devices may follow, but there are none
+    assert not rsp.removeprefix(b"\xab" + rsp_data).strip(b"\x00")
+    assert packet.priority == priority
+
+
+@pytest.mark.parametrize(
+    ("command", "data"),
+    [
+        (zdo_t.ZDOCmd.NWK_addr_req, b"\x01" * 8 + b"\x00\x00"),
+        (zdo_t.ZDOCmd.IEEE_addr_req, b"\x34\x12" + b"\x00\x00"),
+    ],
+)
+async def test_zdo_address_request_for_other_device(app_mock, command, data) -> None:
+    """The coordinator doesn't answer when a device looks for another one."""
+    _receive_zdo_request(app_mock, command, data)
+    await asyncio.sleep(0.01)
+
+    assert not app_mock.send_packet.mock_calls
 
 
 async def test_find_cluster_not_found(dev: device.Device) -> None:
