@@ -279,8 +279,13 @@ class ZDO(zigpy.util.CatchingTaskMixin, zigpy.util.ListenableMixin):
         return self.Mgmt_Permit_Joining_req(duration, tc_significance)
 
     def log(self, lvl, msg, *args, **kwargs):
-        msg = "[0x%04x:zdo] " + msg
-        args = (self._device.nwk, *args)
+        if self._device is None:
+            # Device-less ZDO used to parse frames before the coordinator
+            # device exists; there is no NWK address to prefix with
+            msg = "[zdo] " + msg
+        else:
+            msg = "[0x%04x:zdo] " + msg
+            args = (self._device.nwk, *args)
         return LOGGER.log(lvl, msg, *args, **kwargs)
 
     @property
