@@ -463,6 +463,8 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
         new_nwk_update_id = (self.state.network_info.nwk_update_id + 1) % 0xFF
 
+        broadcast_sent = False
+
         for attempt in range(num_broadcasts):
             LOGGER.info(
                 "Broadcasting migration to channel %s (%s of %s)",
@@ -471,18 +473,30 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
                 num_broadcasts,
             )
 
-            await zigpy.zdo.broadcast(
-                app=self,
-                command=zigpy.zdo.types.ZDOCmd.Mgmt_NWK_Update_req,
-                grpid=None,
-                radius=30,  # Explicitly set the maximum radius
-                broadcast_address=zigpy.types.BroadcastAddress.ALL_DEVICES,
-                NwkUpdate=zigpy.zdo.types.NwkUpdate(
-                    ScanChannels=zigpy.types.Channels.from_channel_list([new_channel]),
-                    ScanDuration=zigpy.zdo.types.NwkUpdate.CHANNEL_CHANGE_REQ,
-                    nwkUpdateId=new_nwk_update_id,
-                ),
-            )
+            try:
+                await zigpy.zdo.broadcast(
+                    app=self,
+                    command=zigpy.zdo.types.ZDOCmd.Mgmt_NWK_Update_req,
+                    grpid=None,
+                    radius=30,  # Explicitly set the maximum radius
+                    broadcast_address=zigpy.types.BroadcastAddress.ALL_DEVICES,
+                    NwkUpdate=zigpy.zdo.types.NwkUpdate(
+                        ScanChannels=zigpy.types.Channels.from_channel_list(
+                            [new_channel]
+                        ),
+                        ScanDuration=zigpy.zdo.types.NwkUpdate.CHANNEL_CHANGE_REQ,
+                        nwkUpdateId=new_nwk_update_id,
+                    ),
+                )
+            except (TimeoutError, zigpy.exceptions.DeliveryError) as exc:
+                # Devices move after a single broadcast. Once one was sent, the
+                # coordinator has to follow them even if another one fails.
+                if not broadcast_sent and attempt + 1 == num_broadcasts:
+                    raise
+
+                LOGGER.warning("Failed to broadcast the channel migration: %r", exc)
+            else:
+                broadcast_sent = True
 
             await asyncio.sleep(CHANNEL_CHANGE_BROADCAST_DELAY_S)
 

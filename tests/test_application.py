@@ -1641,6 +1641,39 @@ async def test_move_network_to_new_channel():
     assert len(mock_update.mock_calls) == 1
 
 
+@patch("zigpy.application.CHANNEL_CHANGE_SETTINGS_RELOAD_DELAY_S", 0)
+@patch("zigpy.application.CHANNEL_CHANGE_BROADCAST_DELAY_S", 0)
+async def test_move_network_to_new_channel_failed_broadcasts(app):
+    await app.startup()
+
+    async def move_coordinator(*, new_channel, new_nwk_update_id):
+        app.state.network_info.channel = new_channel
+
+    with (
+        patch("zigpy.zdo.broadcast", new_callable=AsyncMock) as mock_broadcast,
+        patch.object(
+            app, "_move_network_to_channel", side_effect=move_coordinator
+        ) as mock_move,
+        patch.object(app.backups, "create_backup"),
+    ):
+        # Nothing moves if no broadcast was sent
+        mock_broadcast.side_effect = DeliveryError("Busy")
+
+        with pytest.raises(DeliveryError, match="Busy"):
+            await app.move_network_to_channel(new_channel=26, num_broadcasts=3)
+
+        assert mock_broadcast.await_count == 3
+        assert mock_move.await_count == 0
+
+        # Devices that received a broadcast move: the coordinator follows them
+        mock_broadcast.reset_mock()
+        mock_broadcast.side_effect = [None, DeliveryError("Busy"), TimeoutError()]
+        await app.move_network_to_channel(new_channel=26, num_broadcasts=3)
+
+        assert mock_broadcast.await_count == 3
+        assert mock_move.await_count == 1
+
+
 async def test_move_network_to_new_channel_noop(app):
     await app.startup()
 
