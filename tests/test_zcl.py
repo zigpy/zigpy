@@ -1898,6 +1898,63 @@ async def test_received_onoff_toggle_generates_default_response():
     ]
 
 
+@pytest.mark.parametrize(
+    ("addr_mode", "address", "responses"),
+    [
+        (t.AddrMode.NWK, 0x0000, 1),
+        (t.AddrMode.Group, 0x4004, 0),
+        (t.AddrMode.Broadcast, t.BroadcastAddress.RX_ON_WHEN_IDLE, 0),
+    ],
+)
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\x01\x2d\x02",  # OnOff:toggle
+        b"\x00\x2d\x0a\x00\x00\x10\x01",  # Report_Attributes
+    ],
+)
+async def test_default_response_only_to_unicast(
+    app_mock, data, addr_mode, address, responses
+):
+    """Group and broadcast messages are handled, but never get a Default Response."""
+    dev = add_initialized_device(
+        app_mock, nwk=0x1234, ieee=t.EUI64.convert("00:11:22:33:44:55:66:77")
+    )
+    cluster = dev.endpoints[1].add_output_cluster(OnOff.cluster_id)
+
+    with (
+        patch.object(
+            cluster, "handle_message", wraps=cluster.handle_message
+        ) as handle_message,
+        patch.object(dev.endpoints[1], "reply") as reply,
+        app_mock.wait_for_response(dev, [lambda hdr, cmd: True]) as request,
+    ):
+        app_mock.packet_received(
+            t.ZigbeePacket(
+                src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=dev.nwk),
+                src_ep=1,
+                dst=t.AddrModeAddress(addr_mode=addr_mode, address=address),
+                dst_ep=1,
+                tsn=0x2D,
+                profile_id=zigpy.profiles.zha.PROFILE_ID,
+                cluster_id=OnOff.cluster_id,
+                data=t.SerializableBytes(data),
+                lqi=255,
+                rssi=-30,
+            )
+        )
+        await asyncio.sleep(0)
+
+        # Listeners get the header as it was received
+        received_hdr, _ = await request
+
+    assert received_hdr.serialize() == data[:3]
+    assert len(handle_message.mock_calls) == 1
+    assert [c.kwargs["command_id"] for c in reply.mock_calls] == (
+        [foundation.GeneralCommand.Default_Response] * responses
+    )
+
+
 def test_find_attribute_simple() -> None:
     """Test attribute finding with simple cluster definition."""
 
