@@ -380,7 +380,9 @@ class OTAManager:
                 image_type=self.image.firmware.header.image_type,
                 file_version=self.image.firmware.header.file_version,
                 current_time=0x00000000,
-                upgrade_time=0x00000000,
+                # Relative to `current_time`: with 0 s, some devices restart before they
+                # acknowledge this response
+                upgrade_time=0x00000001,
                 tsn=hdr.tsn,
             )
 
