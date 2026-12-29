@@ -1009,6 +1009,8 @@ class ZigbeeDevice(BaseDevice):
         try:
             shadow = ZigbeeDevice(self._application, self._ieee, self.nwk)
             shadow._reinterview_in_progress = True  # prevent auto-initialization
+            # If another device has the same address stored, the one seen last is used
+            shadow._last_seen = self._last_seen
 
             # Temporarily register the shadow in app.devices so it receives
             # ZDO responses routed by packet_received().

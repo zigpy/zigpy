@@ -33,6 +33,7 @@ from .conftest import (
     NCP_IEEE,
     App,
     FeaturelessApp,
+    add_initialized_device,
     make_app,
     make_ieee,
     make_neighbor,
@@ -360,6 +361,93 @@ def test_get_device_both(app, ieee):
 def test_get_device_missing(app, ieee):
     with pytest.raises(KeyError):
         app.get_device(nwk=8)
+
+
+async def test_join_with_address_of_missing_device(app):
+    """Test that a joining device gets the replies to its address, not an older one."""
+    missing = add_initialized_device(app, nwk=0x1234, ieee=make_ieee(1))
+    missing.last_seen = 1000
+    assert app.get_device(nwk=0x1234) is missing
+
+    with patch("zigpy.device.ZigbeeDevice.schedule_initialize"):
+        app.handle_join(nwk=0x1234, ieee=make_ieee(2), parent_nwk=None)
+
+    joined = app.get_device(ieee=make_ieee(2))
+    assert app.get_device(nwk=0x1234) is joined
+
+    def reply(packet):
+        tsn = packet.data.serialize()[0]
+        app.packet_received(
+            t.ZigbeePacket(
+                src=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x1234),
+                src_ep=0,
+                dst=t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=0x0000),
+                dst_ep=0,
+                profile_id=0x0000,
+                cluster_id=zdo_t.ZDOCmd.Node_Desc_rsp,
+                data=t.SerializableBytes(
+                    bytes([tsn, zdo_t.Status.SUCCESS])
+                    + t.NWK(0x1234).serialize()
+                    + make_node_desc().serialize()
+                ),
+            )
+        )
+
+    with patch.object(app, "send_packet", side_effect=reply):
+        assert (await joined.get_node_descriptor()) == make_node_desc()
+
+    # The older device was given another address in the meantime
+    with patch("zigpy.device.ZigbeeDevice.schedule_initialize"):
+        app.handle_join(nwk=0x5678, ieee=missing.ieee, parent_nwk=None)
+
+    assert app.get_device(nwk=0x1234) is joined
+    assert app.get_device(nwk=0x5678) is missing
+
+
+def test_get_device_nwk_shared(app):
+    """Test that the device seen last is found if two devices store the same address."""
+    first = app.add_device(make_ieee(1), 0x1234)
+    second = app.add_device(make_ieee(2), 0x1234)
+    app.add_device(make_ieee(3), 0x1234)
+
+    first.last_seen = 1000
+    second.last_seen = 2000
+    assert app.get_device(nwk=0x1234) is second
+
+    app.devices.pop(second.ieee)
+    assert app.get_device(nwk=0x1234) is first
+
+
+def test_get_device_nwk_changed(app):
+    """Test that a device isn't found by an address it no longer has."""
+    dev = app.add_device(make_ieee(1), 0x1234)
+    assert app.get_device(nwk=0x1234) is dev
+
+    dev.nwk = 0x5678
+    assert app.get_device(nwk=0x5678) is dev
+
+    with pytest.raises(KeyError):
+        app.get_device(nwk=0x1234)
+
+
+async def test_reinterview_nwk_shared(app):
+    """Test that a re-interviewed device gets its replies, not an older one."""
+    missing = add_initialized_device(app, nwk=0x1234, ieee=make_ieee(1))
+    dev = add_initialized_device(app, nwk=0x1234, ieee=make_ieee(2))
+    missing.last_seen = 1000
+    dev.last_seen = 2000
+
+    found = []
+
+    async def discover(shadow):
+        found.append(app.get_device(nwk=0x1234) is shadow)
+        raise DeliveryError("No reply")
+
+    with patch("zigpy.device.ZigbeeDevice._discover", discover):
+        await dev.reinterview()
+
+    assert found == [True]
+    assert app.get_device(nwk=0x1234) is dev
 
 
 def test_device_property(app):

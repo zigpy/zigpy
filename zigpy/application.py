@@ -83,6 +83,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
 
     def __init__(self, config: dict) -> None:
         self.devices: dict[t.EUI64, BaseDevice] = {}
+        self._ieee_by_nwk: dict[t.NWK, t.EUI64] = {}
         self.device_stores = DeviceStores()
         self.network_store = NetworkStore()
         self.state: zigpy.state.State = zigpy.state.State()
@@ -953,6 +954,9 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
             LOGGER.debug("Device %s changed id (0x%04x => 0x%04x)", ieee, dev.nwk, nwk)
             dev.nwk = nwk
             new_join = True
+
+        # The address is this device's now, even if an older one still has it stored
+        self._ieee_by_nwk[nwk] = ieee
 
         # Not all stacks send a ZDO command when a device joins so the last_seen should
         # be updated
@@ -2140,16 +2144,29 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         if nwk == self.state.node_info.nwk:
             return self.devices[self.state.node_info.ieee]
 
-        # TODO: Make this not terrible
-        # Unlike its IEEE address, a device's NWK address can change at runtime so this
-        # is not as simple as building a second mapping
-        for dev in self.devices.values():
-            # NWK addressing is Zigbee-only: a GPD's derived NWK alias may collide
-            # with a real device's address (the spec tolerates this)
-            if isinstance(dev, ZigbeeDevice) and dev.nwk == nwk:
-                return dev
+        # A device's NWK address can change at runtime, so this has to be checked
+        dev = self.devices.get(self._ieee_by_nwk.get(nwk))
 
-        raise KeyError(f"Device not found: nwk={nwk!r}, ieee={ieee!r}")
+        if isinstance(dev, ZigbeeDevice) and dev.nwk == nwk:
+            return dev
+
+        # NWK addressing is Zigbee-only: a GPD's derived NWK alias may collide
+        # with a real device's address (the spec tolerates this)
+        candidates = [
+            dev
+            for dev in self.devices.values()
+            if isinstance(dev, ZigbeeDevice) and dev.nwk == nwk
+        ]
+
+        if not candidates:
+            raise KeyError(f"Device not found: nwk={nwk!r}, ieee={ieee!r}")
+
+        # A device that is gone keeps its address stored, though the network may have
+        # given it to another one
+        dev = max(candidates, key=lambda dev: dev.last_seen or 0)
+        self._ieee_by_nwk[nwk] = dev.ieee
+
+        return dev
 
     def get_endpoint_id(self, cluster_id: int, is_server_cluster: bool = False) -> int:
         """Returns coordinator endpoint id for specified cluster id."""
