@@ -40,7 +40,7 @@ import zigpy.zcl.clusters.security as sec
 from zigpy.zcl.clusters.wwah import WorksWithAllHubs
 from zigpy.zdo import types as zdo_t
 
-from .async_mock import AsyncMock, MagicMock, call, patch, sentinel
+from .async_mock import AsyncMock, MagicMock, call, patch
 
 IMAGE_SIZE = 0x2345
 IMAGE_OFFSET = 0x2000
@@ -775,18 +775,19 @@ def ota_cluster(dev):
 async def test_ota_handle_cluster_req_wrapper(ota_cluster, caplog):
     ota_cluster._handle_query_next_image = AsyncMock()
 
-    hdr = zigpy.zcl.foundation.ZCLHeader.cluster(123, 0x01)
-    ota_cluster.handle_cluster_request(hdr, [sentinel.args])
-    assert ota_cluster._handle_query_next_image.call_count == 1
-    assert ota_cluster._handle_query_next_image.mock_calls[0].args == (
-        hdr,
-        [sentinel.args],
+    query = Ota.ServerCommandDefs.query_next_image
+    hdr = foundation.ZCLHeader.cluster(123, query.id)
+    cmd = query.schema(
+        field_control=0, manufacturer_code=1, image_type=2, current_file_version=3
     )
+    ota_cluster.handle_cluster_request(hdr, cmd)
+    ota_cluster._handle_query_next_image.assert_called_once_with(hdr, cmd)
     ota_cluster._handle_query_next_image.reset_mock()
 
     # This command isn't currently handled
-    hdr.command_id = 0x08
-    ota_cluster.handle_cluster_request(hdr, [sentinel.just_args])
+    specific = Ota.ServerCommandDefs.query_specific_file
+    hdr.command_id = specific.id
+    ota_cluster.handle_cluster_request(hdr, specific.schema())
     assert ota_cluster._handle_query_next_image.call_count == 0
 
 
