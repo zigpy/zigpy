@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 
 from cryptography.exceptions import InvalidTag
 
-import zigpy.application
 from zigpy.datastructures import Debouncer
 from zigpy.device import GP_DUPLICATE_TIMEOUT, GreenPowerDevice
 from zigpy.exceptions import DeliveryError
@@ -370,6 +369,8 @@ class GreenPowerManager(CreateTaskMixin):
         the GPDF. The best GPP-GPD link wins and, among equals, the lowest short
         address. Returns the instance received by the elected node.
         """
+        import zigpy.application  # noqa: PLC0415  # avoid a circular import
+
         loop = asyncio.get_running_loop()
 
         # A newer GPDF with RxAfterTx replaces the election while it waits for Dmax

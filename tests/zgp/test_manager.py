@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 import logging
+import subprocess
+import sys
 from unittest.mock import call
 
 import freezegun
@@ -1844,3 +1846,15 @@ async def test_window_closed_commissioning_gpdf_keeps_election(
 
     [packet] = [c.args[0] for c in app.send_packet.mock_calls]
     assert sent_command(packet, ResponseSchema).temp_master_short_addr == 0x1111
+
+
+def test_manager_can_be_imported_first() -> None:
+    """The manager can be imported before `zigpy.application`."""
+    result = subprocess.run(
+        [sys.executable, "-c", "import zigpy.zgp.manager"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
