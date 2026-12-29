@@ -225,13 +225,20 @@ class Topology(zigpy.util.ListenableMixin):
         routes: dict[t.EUI64, list[zdo_t.Route]],
     ) -> None:
         """Discover unknown devices discovered during topology scanning"""
+        # `get_device(nwk=...)` checks every device, too slow to do for every table entry.
+        # Like there, Green Power devices are left out: the NWK alias of one can collide
+        # with the address of a real device.
+        known_nwks = {
+            device.nwk
+            for device in self._app.devices.values()
+            if isinstance(device, ZigbeeDevice)
+        }
+
         # Build a list of unknown devices from the topology scan
         unknown_nwks = set()
 
         for neighbor in itertools.chain.from_iterable(neighbors.values()):
-            try:
-                self._app.get_device(nwk=neighbor.nwk)
-            except KeyError:
+            if neighbor.nwk not in known_nwks:
                 unknown_nwks.add(neighbor.nwk)
 
         for route in itertools.chain.from_iterable(routes.values()):
@@ -240,9 +247,7 @@ class Topology(zigpy.util.ListenableMixin):
                 continue
 
             for nwk in (route.DstNWK, route.NextHop):
-                try:
-                    self._app.get_device(nwk=nwk)
-                except KeyError:
+                if nwk not in known_nwks:
                     unknown_nwks.add(nwk)
 
         # Try to discover any unknown devices

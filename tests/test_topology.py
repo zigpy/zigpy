@@ -348,6 +348,28 @@ async def test_discover_new_devices(
     assert mock.call(0xFF02) in discover_unknown_device.mock_calls
 
 
+@mock.patch("zigpy.application.ControllerApplication._discover_unknown_device")
+async def test_discover_new_device_gp_alias_collision(
+    discover_unknown_device, topology, make_initialized_device
+) -> None:
+    app = topology._app
+    dev = make_initialized_device(app)
+    gpd = GreenPowerDevice(
+        app, application_id=ApplicationID.SrcID, src_id=SrcID(0x12345678)
+    )
+    app.devices[gpd.ieee] = gpd
+
+    # The unknown device has the same address as the NWK alias of the GP device
+    await topology._find_unknown_devices(
+        neighbors={
+            dev.ieee: [make_neighbor(ieee=make_ieee(2), nwk=gpd.nwk)],
+        },
+        routes={},
+    )
+
+    assert discover_unknown_device.mock_calls == [mock.call(gpd.nwk)]
+
+
 @mock.patch("zigpy.topology.Topology._scan")
 async def test_scan_start_concurrent(mock_scan, topology):
     concurrency = 0
