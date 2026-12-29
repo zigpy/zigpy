@@ -866,8 +866,10 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
                 else 7
             ):
                 await device.zdo.leave(remove_children=remove_children, rejoin=rejoin)
-        except (TimeoutError, zigpy.exceptions.DeliveryError) as ex:
-            LOGGER.debug("Sending 'zdo_leave_req' failed: %s", ex)
+        except Exception as ex:  # noqa: BLE001
+            # The device is forgotten whatever went wrong, its consumers and database
+            # rows are gone already
+            LOGGER.debug("Sending 'zdo_leave_req' failed: %r", ex)
 
         popped = self.devices.pop(device.ieee, None)
         self.device_stores.pop(device.ieee)
