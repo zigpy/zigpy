@@ -62,8 +62,21 @@ class BroadcastAddress(basic.enum16):
     RESERVED_FFF8 = 0xFFF8
 
 
+# Topology tables hold thousands of addresses, their octets share these objects
+_UINT8_VALUES: tuple[basic.uint8_t, ...] = tuple(basic.uint8_t(i) for i in range(256))
+
+
 class EUI64(basic.FixedList, item_type=basic.uint8_t, length=8):
     # EUI 64-bit ID (an IEEE address).
+    @classmethod
+    def deserialize(cls, data: bytes) -> tuple[Self, bytes]:
+        assert cls._length is not None
+
+        if len(data) < cls._length:
+            raise ValueError(f"Data is too short to contain {cls._length} bytes")
+
+        return cls([_UINT8_VALUES[i] for i in data[: cls._length]]), data[cls._length :]
+
     def __repr__(self) -> str:
         return bytes(self[::-1]).hex(":")
 
@@ -74,7 +87,7 @@ class EUI64(basic.FixedList, item_type=basic.uint8_t, length=8):
     def convert(cls, ieee: str) -> EUI64:
         if ieee is None:
             return None
-        ieee = [basic.uint8_t(p) for p in _hex_string_to_bytes(ieee)[::-1]]
+        ieee = [_UINT8_VALUES[i] for i in _hex_string_to_bytes(ieee)[::-1]]
 
         if len(ieee) != cls._length:
             raise ValueError(f"EUI64 must be {cls._length} bytes long: {ieee!r}")
