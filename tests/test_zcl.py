@@ -3679,6 +3679,24 @@ async def test_quirk_manufacturer_code_context_other_cluster(
     ]
 
 
+async def test_update_attribute_definition_of_other_cluster(app_mock) -> None:
+    """Test that a definition the cluster lacks isn't mistaken for one with its ID."""
+    dev = add_initialized_device(app_mock, nwk=0x1234, ieee=make_ieee(1))
+    cluster = dev.endpoints[1].add_input_cluster(OnOff.cluster_id)
+
+    events = []
+    cluster.on_event(AttributeUpdatedEvent.event_type, events.append)
+
+    assert Basic.AttributeDefs.zcl_version.id == OnOff.AttributeDefs.on_off.id
+    cluster.update_attribute(Basic.AttributeDefs.zcl_version, 1)
+
+    assert cluster.get(OnOff.AttributeDefs.on_off) is None
+    assert len(events) == 1
+    assert events[0].attribute_name is None
+    # The definition is passed on as is, instead of the ID it shares with `on_off`
+    assert events[0].attribute_id is Basic.AttributeDefs.zcl_version
+
+
 def test_quirk_attribute_update_nested_and_failing(cluster) -> None:
     """Test that tracking of quirk attribute updates is always restored."""
     assert cluster._quirk_attribute_updates == {}
