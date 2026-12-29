@@ -314,15 +314,10 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
     # to remove the need to create 1024 "ManufacturerSpecificCluster" instances.
     cluster_id_range: tuple[t.uint16_t, t.uint16_t] = None
 
-    # Internal cache to speed up attribute finding. Nested layering, keyed by:
-    # attr_id, is_manufacturer_specific, manufacturer_code
-    _attributes_by_id: dict[
-        int,
-        dict[
-            bool | None,
-            dict[int | UndefinedType | None, foundation.ZCLAttributeDef],
-        ],
-    ] = {}
+    # Internal cache to speed up attribute finding: every definition of an attribute ID.
+    # There is almost always a single one, only `is_manufacturer_specific` and
+    # `manufacturer_code` tell multiple definitions apart.
+    _attributes_by_id: dict[int, tuple[foundation.ZCLAttributeDef, ...]] = {}
 
     # Deprecated: clusters contain attributes and both client and server commands
     attributes: dict[int, foundation.ZCLAttributeDef] = {}
@@ -484,16 +479,20 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
         server_command_defs = list(cls.ServerCommandDefs)
 
         # Create a way to look up attributes (with manufacturer_code) internally
-        cls._attributes_by_id = {}
+        unique_attr_defs = {
+            (attr.id, attr.is_manufacturer_specific, attr.manufacturer_code): attr
+            for attr in attribute_defs
+        }
+        attributes_by_id: dict[int, tuple[foundation.ZCLAttributeDef, ...]] = {}
 
-        for attr_def in attribute_defs:
-            if attr_def.id not in cls._attributes_by_id:
-                cls._attributes_by_id[attr_def.id] = {True: {}, False: {}, None: {}}
+        # Manufacturer-specific definitions are listed first, ambiguous ones last
+        for attr in sorted(
+            unique_attr_defs.values(),
+            key=lambda attr: (True, False, None).index(attr.is_manufacturer_specific),
+        ):
+            attributes_by_id[attr.id] = (*attributes_by_id.get(attr.id, ()), attr)
 
-            is_manuf = attr_def.is_manufacturer_specific
-            cls._attributes_by_id[attr_def.id][is_manuf][attr_def.manufacturer_code] = (
-                attr_def
-            )
+        cls._attributes_by_id = attributes_by_id
 
         # Recreate the old structures using the new-style definitions
         cls.attributes = {attr.id: attr for attr in attribute_defs}
@@ -622,41 +621,32 @@ class Cluster(util.ListenableMixin, util.CatchingTaskMixin, EventBase):
             return [cls.attributes_by_name[name_or_id]]
         elif isinstance(name_or_id, int):
             candidates = cls._attributes_by_id[name_or_id]
-            manuf_specific = candidates[True]
-            non_manuf_specific = candidates[False]
-            maybe_manuf_specific = candidates[None]
-
-            if manufacturer_code is not UNDEFINED:
-                results = []
-
-                if manufacturer_code is None:
-                    # Explicitly no manufacturer code
-                    if None in non_manuf_specific:
-                        results.append(non_manuf_specific[None])
-                    if UNDEFINED in non_manuf_specific:
-                        results.append(non_manuf_specific[UNDEFINED])
-                    if UNDEFINED in maybe_manuf_specific:
-                        results.append(maybe_manuf_specific[UNDEFINED])
-                else:
-                    # Try exact manufacturer-specific match
-                    if manufacturer_code in manuf_specific:
-                        results.append(manuf_specific[manufacturer_code])
-
-                    # Try manufacturer-specific without explicit code (deprecation)
-                    if UNDEFINED in manuf_specific:
-                        results.append(manuf_specific[UNDEFINED])
-
-                if not results:
-                    raise KeyError(manufacturer_code)
-
-                return results
 
             # No manufacturer code filter: return all candidates
-            return (
-                list(manuf_specific.values())
-                + list(non_manuf_specific.values())
-                + list(maybe_manuf_specific.values())
-            )
+            if manufacturer_code is UNDEFINED:
+                return list(candidates)
+
+            # A definition with an explicit manufacturer code (`None` for a standard
+            # attribute) is preferred over one without (deprecation)
+            results = [
+                attr_def
+                for attr_def in candidates
+                if attr_def.manufacturer_code == manufacturer_code
+            ] + [
+                attr_def
+                for attr_def in candidates
+                if attr_def.manufacturer_code is UNDEFINED
+                and (
+                    not attr_def.is_manufacturer_specific
+                    if manufacturer_code is None
+                    else attr_def.is_manufacturer_specific
+                )
+            ]
+
+            if not results:
+                raise KeyError(manufacturer_code)
+
+            return results
         else:
             raise TypeError(  # noqa: TRY004
                 f"Attribute must be a definition, string, or integer,"
