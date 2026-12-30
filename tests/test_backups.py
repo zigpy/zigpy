@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 import json
 import logging
@@ -387,3 +388,23 @@ async def test_restore_backup_create_new(app, backup):
     await backups.restore_backup(backup, create_new=False)
     app.write_network_info.assert_called_once()
     backups.create_backup.assert_not_called()  # Won't be called
+
+
+async def test_periodic_backup_settle_delay(app, monkeypatch):
+    sleep_calls = []
+
+    async def fake_sleep(delay):
+        sleep_calls.append(delay)
+        if len(sleep_calls) >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    backups = zigpy.backups.BackupManager(app)
+    backups.create_backup = AsyncMock()
+
+    with pytest.raises(asyncio.CancelledError):
+        await backups._backup_loop(period=86400)
+
+    assert sleep_calls == [zigpy.backups.STARTUP_BACKUP_DELAY, 86400]
+    backups.create_backup.assert_awaited_once()

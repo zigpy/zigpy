@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 BACKUP_FORMAT_VERSION = 1
+STARTUP_BACKUP_DELAY = 60.0
 
 
 @dataclasses.dataclass
@@ -222,15 +223,27 @@ class BackupManager(ListenableMixin):
 
         self.backups.append(backup)
 
-    def start_periodic_backups(self, period: float) -> None:
+    def start_periodic_backups(
+        self, period: float, *, initial_delay: float = STARTUP_BACKUP_DELAY
+    ) -> None:
         self.stop_periodic_backups()
-        self._backup_task = asyncio.create_task(self._backup_loop(period))
+        self._backup_task = asyncio.create_task(
+            self._backup_loop(period, initial_delay=initial_delay)
+        )
 
     def stop_periodic_backups(self):
         if self._backup_task is not None:
             self._backup_task.cancel()
 
-    async def _backup_loop(self, period: float):
+    async def _backup_loop(
+        self, period: float, *, initial_delay: float = STARTUP_BACKUP_DELAY
+    ) -> None:
+        if initial_delay > 0:
+            LOGGER.debug(
+                "Waiting for %0.1fs before initial periodic backup", initial_delay
+            )
+            await asyncio.sleep(initial_delay)
+
         while True:
             try:
                 await self.create_backup()
