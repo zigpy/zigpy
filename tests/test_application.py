@@ -871,7 +871,7 @@ async def test_startup_failure_transient_error(error):
             await app.startup()
 
 
-@pytest.mark.parametrize("step", ["connect", "initialize"])
+@pytest.mark.parametrize("step", ["connect", "start_network"])
 async def test_startup_cancelled(step):
     """The radio is disconnected when the startup is cancelled."""
     app = make_app({conf.CONF_NWK_BACKUP_ENABLED: False})
@@ -899,6 +899,9 @@ async def test_startup_cancelled(step):
         assert disconnected.is_set()
 
     assert disconnect.await_count == 1
+
+    # Nothing is left running, such as the watchdog
+    assert asyncio.all_tasks() == {asyncio.current_task()}
 
 
 @patch("zigpy.backups.BackupManager.from_network_state")
