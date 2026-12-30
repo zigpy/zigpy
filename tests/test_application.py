@@ -875,19 +875,16 @@ async def test_startup_failure_transient_error(error):
 async def test_startup_cancelled(step):
     """The radio is disconnected when the startup is cancelled."""
     app = make_app({conf.CONF_NWK_BACKUP_ENABLED: False})
-    waiting = asyncio.Event()
 
-    async def never_finishes(*args, **kwargs):
-        waiting.set()
-        await asyncio.Event().wait()
+    async def cancel_startup(*args, **kwargs):
+        task.cancel()
+        await asyncio.sleep(0)
 
     with (
-        patch.object(app, step, side_effect=never_finishes),
+        patch.object(app, step, side_effect=cancel_startup),
         patch.object(app, "disconnect") as disconnect,
     ):
         task = asyncio.create_task(app.startup())
-        await waiting.wait()
-        task.cancel()
 
         with pytest.raises(asyncio.CancelledError):
             await task
