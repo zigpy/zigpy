@@ -210,10 +210,12 @@ async def test_initialize_read_ota_reply_wrong_direction(
     async def send_packet(packet: t.ZigbeePacket) -> None:
         hdr, cmd = ota.deserialize(packet.data.serialize())
 
-        if hdr.command_id != foundation.GeneralCommand.Read_Attributes:
+        # Initialization also sends `image_notify`, which needs no reply
+        if not hdr.frame_control.is_general:
             return
 
         assert packet.cluster_id == Ota.cluster_id
+        assert hdr.command_id == foundation.GeneralCommand.Read_Attributes
         assert hdr.direction == foundation.Direction.Server_to_Client
         assert cmd.attribute_ids == [Ota.AttributeDefs.current_file_version.id]
 
