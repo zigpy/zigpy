@@ -1249,6 +1249,29 @@ async def test_appdb_persist_coordinator_info(tmp_path):  # noqa: F811
     assert saved_endpoint.endpoint_id == 1
 
 
+async def test_appdb_persist_coordinator_info_missing_endpoint(tmp_path):
+    db = tmp_path / "test.db"
+    app = await make_app_with_db(db)
+    await app.initialize()
+
+    coordinator = app._device
+    del coordinator.endpoints[1]
+
+    # A coordinator restored from the database without endpoint 1 must not
+    # crash startup with a KeyError
+    app._persist_coordinator_model_strings_in_db()
+
+    assert 1 in coordinator.endpoints
+    basic = coordinator.endpoints[1].basic
+    assert basic._attr_cache[Basic.AttributeDefs.model.id] == "Coordinator Model"
+    assert (
+        basic._attr_cache[Basic.AttributeDefs.manufacturer.id]
+        == "Coordinator Manufacturer"
+    )
+
+    await app.shutdown()
+
+
 async def test_appdb_attribute_clear(tmp_path):
     db = tmp_path / "test.db"
     app = await make_app_with_db(db)
