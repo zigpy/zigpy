@@ -304,6 +304,12 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         if tx_power is not None:
             await self.set_tx_power(tx_power)
 
+        if DEFAULT_ENDPOINT_ID not in self._device.endpoints:
+            LOGGER.warning("Coordinator has no endpoint 1, interviewing it again")
+            task = self._device.schedule_initialize()
+            if task is not None:
+                await task
+
         self._persist_coordinator_model_strings_in_db()
 
         # Some radios erroneously permit joins on startup
@@ -2189,16 +2195,7 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         return dev
 
     def _persist_coordinator_model_strings_in_db(self) -> None:
-        endpoint_id = self.get_endpoint_id(
-            zigpy.zcl.clusters.general.Basic.cluster_id, is_server_cluster=True
-        )
-        if endpoint_id not in self._device.endpoints:
-            LOGGER.warning(
-                "Coordinator is missing endpoint %s, recreating it", endpoint_id
-            )
-            self._device.add_endpoint(endpoint_id)
-
-        cluster = self._device.endpoints[endpoint_id].add_input_cluster(
+        cluster = self._device.endpoints[1].add_input_cluster(
             zigpy.zcl.clusters.general.Basic.cluster_id
         )
 
