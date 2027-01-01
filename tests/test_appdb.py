@@ -1249,6 +1249,53 @@ async def test_appdb_persist_coordinator_info(tmp_path):  # noqa: F811
     assert saved_endpoint.endpoint_id == 1
 
 
+async def test_appdb_coordinator_missing_endpoint_restart(tmp_path):
+    db = tmp_path / "test.db"
+
+    async def start_network(self):
+        # A coordinator that was saved without its endpoints
+        dev = self.add_device(
+            nwk=self.state.node_info.nwk, ieee=self.state.node_info.ieee
+        )
+        dev.node_desc = make_node_desc(logical_type=zdo_t.LogicalType.Coordinator)
+        dev.model = "Coordinator Model"
+        dev.manufacturer = "Coordinator Manufacturer"
+
+    async def zdo_request(self, command, *args, **kwargs):
+        if command == zdo_t.ZDOCmd.Active_EP_req:
+            return [zdo_t.Status.SUCCESS, 0x0000, [1]]
+
+        assert command == zdo_t.ZDOCmd.Simple_Desc_req
+        descriptor = zdo_t.SimpleDescriptor(
+            endpoint=1,
+            profile=profiles.zha.PROFILE_ID,
+            device_type=profiles.zha.DeviceType.IAS_CONTROL,
+            device_version=0,
+            input_clusters=[Basic.cluster_id, OnOff.cluster_id],
+            output_clusters=[IasZone.cluster_id],
+        )
+        return [zdo_t.Status.SUCCESS, 0x0000, descriptor]
+
+    app1 = await make_app_with_db(db)
+    with (
+        patch.object(type(app1), "start_network", start_network),
+        patch("zigpy.zdo.ZDO.request", zdo_request),
+    ):
+        await app1.initialize()
+    await app1.shutdown()
+
+    # The endpoint is loaded from the database on the next start
+    app2 = await make_app_with_db(db)
+    coordinator = app2._device
+    assert coordinator.is_initialized
+    assert set(coordinator.endpoints[1].in_clusters) == {
+        Basic.cluster_id,
+        OnOff.cluster_id,
+    }
+    assert coordinator.endpoints[1].basic.get("model") == "Coordinator Model"
+    await app2.shutdown()
+
+
 async def test_appdb_attribute_clear(tmp_path):
     db = tmp_path / "test.db"
     app = await make_app_with_db(db)

@@ -304,6 +304,12 @@ class ControllerApplication(zigpy.util.ListenableMixin, CreateTaskMixin, abc.ABC
         if tx_power is not None:
             await self.set_tx_power(tx_power)
 
+        if DEFAULT_ENDPOINT_ID not in self._device.endpoints:
+            LOGGER.warning("Coordinator has no endpoint 1, interviewing it again")
+            task = self._device.schedule_initialize()
+            if task is not None:
+                await task
+
         self._persist_coordinator_model_strings_in_db()
 
         # Some radios erroneously permit joins on startup
